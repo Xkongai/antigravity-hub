@@ -178,8 +178,8 @@ bash scripts/uninstall-instance.sh --id pro2 --name "Antigravity Pro 2"  # 移�
   A：当前 V1.0 为 **macOS 原生 SwiftUI 版**；**Windows 跨平台版已列入 V1.5 重点开发路线图**，欢迎在 Issues 留言反馈需求！
 - **Q：第 2 / 第 3 个隔离账号刚打开时为什么提示「激活 CLI」？**  
   A：每个新隔离沙盒首次调用官方 `agy` CLI 时，Google 官方会弹出一次性「主题与服务条款确认」向导。为严格遵守用户知情原则，Hub 不会替你后台自动同意条款——只需点击黄色 **「激活 CLI」** 在弹出的终端里回车确认一次，完成后几秒内即自动同步，以后永久免再次操作。
-- **Q：项目包含界面汉化补丁吗？**  
-  A：出于安全与稳定性考虑，本项目坚持**绝不篡改 `/Applications/Antigravity.app` 内部签名文件**（强改 `app.asar` 每次官方更新都会被覆盖且易触发系统损坏提示）。建议在 Antigravity 中直接通过官方扩展市场安装中文语言包并在 `Configure Display Language` 选择 `zh-cn`，更新永不丢失。
+- **Q：项目包含 Antigravity Desktop 界面汉化补丁吗？**  
+  A：出于安全与稳定性考虑，本项目坚持**100% 零侵入、绝不篡改 `/Applications/Antigravity.app` 内部签名文件**（拆包替换 `app.asar` 会破坏 macOS 代码签名且每次官方更新均会被覆盖，存在闪退与掉登录风险）。Antigravity Desktop 当前官方原生界面以英文为主，建议通过官方文档支持的全局规则（Rules）固定 AI 全程使用简体中文回复与思考；如需桌面界面汉化，请自行评估并谨慎选用社区独立的汉化方案。
 
 ---
 
