@@ -13,6 +13,7 @@
 [![Platform: macOS 14+](https://img.shields.io/badge/macOS-14.0%2B%20Native%20SwiftUI-0F172A?style=for-the-badge&logo=apple&logoColor=white)](https://github.com/Xkongai/antigravity-hub)
 [![Zero Telemetry](https://img.shields.io/badge/Privacy-100%25%20Local%20%26%20Zero%20Telemetry-16A34A?style=for-the-badge&logo=shield&logoColor=white)](#安全与隐私承诺)
 [![License: MIT](https://img.shields.io/badge/License-MIT-6366F1?style=for-the-badge)](./LICENSE)
+[![爱发电赞赏](https://img.shields.io/badge/爱发电-请小孔喝杯奶茶-946CE6?style=for-the-badge)](https://afdian.com/a/XkongAi)
 [![Windows Roadmap](https://img.shields.io/badge/Windows-V1.5%20Roadmap-0284C7?style=for-the-badge&logo=windows&logoColor=white)](#路线图与常见问题-faq)
 
 **简体中文** · [English](./README.en.md)
@@ -182,7 +183,7 @@ bash scripts/uninstall-instance.sh --id pro2 --name "Antigravity Pro 2"  # 移�
 
 ---
 
-## 作者与支持
+## 作者与支持（请喝杯奶茶）
 
 <div align="center">
 
@@ -193,8 +194,18 @@ bash scripts/uninstall-instance.sh --id pro2 --name "Antigravity Pro 2"  # 移�
 </picture>
 
 由 **小孔的AI奇异点**（抖音同名）开源打造。  
-如果 **Antigravity Hub** 帮你省下了大量算力与折腾时间，欢迎点一颗免费的 **⭐ Star** 支持持续更新（含后续 Windows 版）！
+如果 **Antigravity Hub** 帮你省下了大量算力与折腾时间，欢迎点一颗免费的 **⭐ Star**，或者通过 **爱发电** 请我喝一杯奶茶，支持项目持续迭代（含后续 Windows 跨平台版）！
 
-<sub>* MIT License · 本项目为社区开源效率工具，与 Google 官方无隶属关系。*</sub>
+<br>
+
+<a href="https://afdian.com/a/XkongAi" target="_blank">
+  <img src="./assets/afdian-sponsor-card.png" alt="爱发电赞赏 - 小孔的AI奇异点" width="760" />
+</a>
+
+<br><br>
+
+[![前往爱发电主页赞赏](https://img.shields.io/badge/🧋_前往爱发电请小孔喝杯奶茶-afdian.com%2Fa%2FXkongAi-946CE6?style=for-the-badge)](https://afdian.com/a/XkongAi)
+
+<sub>* 爱发电仅单次支付，无自动续费功能，支持微信与支付宝 · MIT License · 本项目为社区开源效率工具，与 Google 官方无隶属关系。*</sub>
 
 </div>

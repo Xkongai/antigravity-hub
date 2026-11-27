@@ -13,6 +13,7 @@
 [![Platform: macOS 14+](https://img.shields.io/badge/macOS-14.0%2B%20Native%20SwiftUI-0F172A?style=for-the-badge&logo=apple&logoColor=white)](https://github.com/Xkongai/antigravity-hub)
 [![Zero Telemetry](https://img.shields.io/badge/Privacy-100%25%20Local%20%26%20Zero%20Telemetry-16A34A?style=for-the-badge&logo=shield&logoColor=white)](#security--privacy)
 [![License: MIT](https://img.shields.io/badge/License-MIT-6366F1?style=for-the-badge)](./LICENSE)
+[![Sponsor on Afdian](https://img.shields.io/badge/Sponsor-Buy%20Me%20a%20Milk%20Tea-946CE6?style=for-the-badge)](https://afdian.com/a/XkongAi)
 [![Windows Roadmap](https://img.shields.io/badge/Windows-V1.5%20Roadmap-0284C7?style=for-the-badge&logo=windows&logoColor=white)](#roadmap--faq)
 
 [简体中文](./README.md) · **English**
@@ -100,7 +101,15 @@ bash scripts/uninstall-instance.sh --id pro2 --name "Antigravity Pro 2"
 
 ---
 
-## Roadmap & FAQ
+## Roadmap, Sponsor & FAQ
 
 - **Windows Support**: Planned for **V1.5** (cross-platform floating HUD + isolated user-data-dir launchers + official `agy` CLI sync).
+- **Support the Author**: If **Antigravity Hub** saves you time and quota every day, please consider giving a **⭐ Star** or buying the creator a milk tea on **[Afdian (`afdian.com/a/XkongAi`)](https://afdian.com/a/XkongAi)**!
+
+<div align="center">
+  <a href="https://afdian.com/a/XkongAi" target="_blank">
+    <img src="./assets/afdian-sponsor-card.png" alt="Sponsor Xkongai on Afdian" width="720" />
+  </a>
+</div>
+
 - **License**: MIT License. Community open-source project by **Xkongai (小孔的AI奇异点)**, not affiliated with Google.
