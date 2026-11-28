@@ -565,6 +565,17 @@ enum HubDiagnostics {
             fileName: "preview-top-banner-light.png"
         )
 
+        vm.settings.appearanceMode = .dark
+        vm.hudExpanded = true
+        savePNG(
+            FloatingHUDView(vm: vm, settings: vm.settings, onOpenControlCenter: {}, onToggleExpand: {}, onSwitchMode: { _ in })
+                .environment(\.colorScheme, .dark)
+                .padding(16).background(Color(hex: "#181C26")),
+            fileName: "preview-top-banner-expanded-dark.png"
+        )
+        vm.hudExpanded = false
+
+        vm.settings.appearanceMode = .light
         vm.settings.hudMode = .sideRail
         savePNG(
             FloatingHUDView(vm: vm, settings: vm.settings, onOpenControlCenter: {}, onToggleExpand: {}, onSwitchMode: { _ in })

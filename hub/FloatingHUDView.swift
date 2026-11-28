@@ -304,15 +304,26 @@ struct FloatingHUDView: View {
             .buttonStyle(.plain)
 
             if q.status == .loaded {
-                HStack(spacing: 10) {
-                    if let g5 = q.gemini5h {
-                        miniBar(label: "Gemini 5h", bucket: g5)
+                VStack(spacing: 7) {
+                    if q.gemini5h != nil || q.geminiWeekly != nil {
+                        HStack(spacing: 12) {
+                            if let g5 = q.gemini5h {
+                                miniBar(label: "Gemini 5h", bucket: g5)
+                            }
+                            if let gw = q.geminiWeekly {
+                                miniBar(label: "Gemini 周", bucket: gw)
+                            }
+                        }
                     }
-                    if let gw = q.geminiWeekly {
-                        miniBar(label: "Gemini 周", bucket: gw)
-                    }
-                    if let cw = q.claudeGptWeekly {
-                        miniBar(label: "Claude 周", bucket: cw)
+                    if q.claudeGpt5h != nil || q.claudeGptWeekly != nil {
+                        HStack(spacing: 12) {
+                            if let c5 = q.claudeGpt5h {
+                                miniBar(label: "Claude/GPT 5h", bucket: c5)
+                            }
+                            if let cw = q.claudeGptWeekly {
+                                miniBar(label: "Claude/GPT 周", bucket: cw)
+                            }
+                        }
                     }
                 }
             } else if q.status == .needsCLIOnboarding {
@@ -376,21 +387,31 @@ struct FloatingHUDView: View {
     private func miniBar(label: String, bucket: QuotaBucket) -> some View {
         let c = pal.quotaColor(remainingPct: bucket.remainingPercent)
         let frac = max(0, min(1, bucket.remainingPercent / 100.0))
-        return VStack(alignment: .leading, spacing: 2.5) {
-            HStack {
-                Text(label).font(.system(size: 9)).foregroundColor(pal.textMuted)
-                Spacer()
+        return VStack(alignment: .leading, spacing: 3) {
+            HStack(spacing: 4) {
+                Text(label)
+                    .font(.system(size: 9.5, weight: .medium))
+                    .foregroundColor(pal.textSecondary)
+                    .lineLimit(1)
+                    .fixedSize()
+                Spacer(minLength: 2)
+                Text(bucket.resetText)
+                    .font(.system(size: 8.5).monospacedDigit())
+                    .foregroundColor(pal.textMuted)
+                    .lineLimit(1)
                 Text(Formatters.quotaPercent(bucket.remainingPercent))
-                    .font(.system(size: 9.5, weight: .bold).monospacedDigit())
+                    .font(.system(size: 10, weight: .bold).monospacedDigit())
                     .foregroundColor(c)
+                    .lineLimit(1)
+                    .fixedSize()
             }
             GeometryReader { geo in
                 ZStack(alignment: .leading) {
-                    Capsule().fill(pal.barTrack).frame(height: 4)
-                    Capsule().fill(c).frame(width: max(3, geo.size.width * CGFloat(frac)), height: 4)
+                    Capsule().fill(pal.barTrack).frame(height: 4.5)
+                    Capsule().fill(c).frame(width: max(frac > 0 ? 4 : 0, geo.size.width * CGFloat(frac)), height: 4.5)
                 }
             }
-            .frame(height: 4)
+            .frame(height: 4.5)
         }
         .frame(maxWidth: .infinity)
     }
