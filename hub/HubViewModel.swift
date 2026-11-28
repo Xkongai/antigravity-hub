@@ -662,12 +662,15 @@ final class HubViewModel: ObservableObject {
             return
         }
         let alert = NSAlert()
-        alert.messageText = "安全移除 \(inst.appDisplayName)？"
-        alert.informativeText = "将移除启动图标（/Applications/\(inst.appDisplayName).app）并从程序坞取消固定。为保护数据安全，沙盒目录 ~/.antigravity-\(inst.id)-home 内的历史对话与凭据默认会完整保留。"
+        alert.messageText = "移除隔离客户端：\(inst.appDisplayName)"
+        alert.informativeText = "请选择移除方式：\n• 仅移除启动器：删除桌面/应用程序图标与程序坞固定，保留 ~/.antigravity-\(inst.id)-home 备份数据（Hub 将立即不再显示）。\n• 彻底删除：同时删除启动器与沙盒目录内的全部历史数据。"
         alert.alertStyle = .warning
-        alert.addButton(withTitle: "移除启动器（保留数据）")
+        alert.addButton(withTitle: "仅移除启动器（保留数据）")
+        alert.addButton(withTitle: "彻底删除（含沙盒数据）")
         alert.addButton(withTitle: "取消")
-        guard alert.runModal() == .alertFirstButtonReturn else { return }
+        let choice = alert.runModal()
+        guard choice == .alertFirstButtonReturn || choice == .alertSecondButtonReturn else { return }
+        let shouldPurge = (choice == .alertSecondButtonReturn)
 
         guard let scriptURL = Bundle.main.url(forResource: "uninstall-instance", withExtension: "sh") else {
             showToast("未找到卸载脚本")
@@ -679,14 +682,16 @@ final class HubViewModel: ObservableObject {
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
             let p = Process()
             p.executableURL = URL(fileURLWithPath: "/usr/bin/env")
-            p.arguments = ["bash", scriptPath, "--id", slug, "--name", appName]
+            var args = ["bash", scriptPath, "--id", slug, "--name", appName]
+            if shouldPurge { args.append("--purge") }
+            p.arguments = args
             p.standardOutput = FileHandle.nullDevice
             p.standardError = FileHandle.nullDevice
             try? p.run()
             p.waitUntilExit()
             DispatchQueue.main.async {
                 self?.refreshLocalState(forceRescanInstances: true, triggerQuotaFetch: false)
-                self?.showToast("已移除 \(appName) 启动器（沙盒数据已安全保留）")
+                self?.showToast(shouldPurge ? "已彻底删除 \(appName) 及沙盒数据" : "已移除 \(appName)（备份数据已保留）")
             }
         }
     }

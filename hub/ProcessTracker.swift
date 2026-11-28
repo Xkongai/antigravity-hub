@@ -80,14 +80,16 @@ final class ProcessTracker: @unchecked Sendable {
             fallbackAccentHex: palette[0]
         ))
 
-        // 2. All isolated sandboxes (~/.antigravity-*-home)
+        // 2. All isolated sandboxes (~/.antigravity-*-home) that still have an installed .app launcher (or active process)
         let fm = FileManager.default
+        let activeHomes = Set(scanRunningProcesses().compactMap { $0.sandboxHome })
         if let entries = try? fm.contentsOfDirectory(atPath: realHome) {
             let sandboxes = entries
                 .filter { $0.hasPrefix(".antigravity-") && $0.hasSuffix("-home") }
                 .sorted()
 
-            for (idx, dir) in sandboxes.enumerated() {
+            var colorIdx = 1
+            for dir in sandboxes {
                 let fullPath = (realHome as NSString).appendingPathComponent(dir)
                 var isDir: ObjCBool = false
                 guard fm.fileExists(atPath: fullPath, isDirectory: &isDir), isDir.boolValue else { continue }
@@ -98,16 +100,23 @@ final class ProcessTracker: @unchecked Sendable {
 
                 let appName: String
                 let appPath: String
+                let launcherExists: Bool
                 if let matched = customApps[fullPath] {
                     appName = matched.name
                     appPath = matched.path
+                    launcherExists = fm.fileExists(atPath: matched.path)
                 } else {
                     let pretty = slug.prefix(1).uppercased() + slug.dropFirst()
                     appName = "Antigravity \(pretty)"
                     appPath = "/Applications/\(appName).app"
+                    launcherExists = fm.fileExists(atPath: appPath)
                 }
 
-                let color = palette[(idx + 1) % palette.count]
+                // Skip removed / orphaned sandbox backups whose .app launcher was uninstalled (unless still running)
+                guard launcherExists || activeHomes.contains(fullPath) else { continue }
+
+                let color = palette[colorIdx % palette.count]
+                colorIdx += 1
                 result.append(AntigravityInstanceState(
                     id: slug,
                     appDisplayName: appName,

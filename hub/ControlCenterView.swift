@@ -990,15 +990,15 @@ struct ControlCenterView: View {
                         .toggleStyle(.switch)
                         .controlSize(.small)
                         Spacer(minLength: 4)
-                        Button("测试") {
+                        Button("测试通知") {
                             LowQuotaNotifier.shared.sendTestAlert()
-                            vm.showToast("已发送测试通知")
+                            vm.showToast("已弹出右上角测试预警横幅")
                         }
                         .font(.system(size: 9.5, weight: .semibold))
-                        .padding(.horizontal, 7)
-                        .padding(.vertical, 3)
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 3.5)
                         .background(pal.controlSurface)
-                        .foregroundColor(pal.textSecondary)
+                        .foregroundColor(pal.textPrimary)
                         .clipShape(RoundedRectangle(cornerRadius: 5))
                         .buttonStyle(.plain)
                     }
