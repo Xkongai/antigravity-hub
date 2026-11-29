@@ -300,8 +300,8 @@ struct OfficialQuotaSnapshot: Sendable, Equatable {
     /// Composite remaining headroom score for multi-account smart recommendation
     var headroomScore: Double {
         guard status == .loaded else { return -1 }
-        let g5 = gemini5h?.remainingPercent ?? 0
-        let gw = geminiWeekly?.remainingPercent ?? 0
+        let gw = geminiWeekly?.remainingPercent ?? claudeGptWeekly?.remainingPercent ?? 0
+        let g5 = gemini5h?.remainingPercent ?? gw
         let cw = claudeGptWeekly?.remainingPercent ?? gw
         return g5 * 0.45 + gw * 0.35 + cw * 0.20
     }

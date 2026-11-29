@@ -79,14 +79,18 @@ struct FloatingHUDView: View {
                 dividerLine
 
                 if q.status == .loaded {
-                    if let g5 = q.gemini5h, let gw = q.geminiWeekly {
+                    if q.gemini5h != nil || q.geminiWeekly != nil {
                         HStack(spacing: 5) {
                             Text("Gemini")
                                 .font(.system(size: 10, weight: .medium))
                                 .foregroundColor(pal.textMuted)
                                 .fixedSize()
-                            quotaTag(label: "5h", pct: g5.remainingPercent)
-                            quotaTag(label: "周", pct: gw.remainingPercent)
+                            if let g5 = q.gemini5h {
+                                quotaTag(label: "5h", pct: g5.remainingPercent)
+                            }
+                            if let gw = q.geminiWeekly {
+                                quotaTag(label: "周", pct: gw.remainingPercent)
+                            }
                         }
                     }
 
@@ -101,7 +105,7 @@ struct FloatingHUDView: View {
                         }
                     }
                 } else if q.status == .loading {
-                    Text("自动连接 CLI 中...")
+                    Text("自动同步额度中...")
                         .font(.system(size: 10))
                         .foregroundColor(pal.textMuted)
                         .fixedSize()
@@ -110,9 +114,9 @@ struct FloatingHUDView: View {
                         vm.openCLIOnboarding(active)
                     } label: {
                         HStack(spacing: 3) {
-                            Image(systemName: "terminal.fill")
+                            Image(systemName: "person.crop.circle.badge.exclamationmark")
                                 .font(.system(size: 8.5))
-                            Text("首次确认 CLI")
+                            Text("请先登录账号")
                                 .font(.system(size: 9.5, weight: .bold))
                                 .fixedSize()
                         }
@@ -123,7 +127,7 @@ struct FloatingHUDView: View {
                         .clipShape(Capsule())
                     }
                     .buttonStyle(.plain)
-                    .help("新沙盒仅需在终端确认一次官方条款，之后永久自动连接")
+                    .help("该客户端尚未登录 Google 账号，点击打开客户端登录后将全自动同步")
                 } else {
                     Button {
                         vm.refreshOfficialQuotas(force: true)
@@ -346,7 +350,7 @@ struct FloatingHUDView: View {
                 }
             } else if q.status == .needsCLIOnboarding {
                 HStack(spacing: 8) {
-                    Text("新沙盒仅需确认 1 次官方 CLI 条款，之后永久自动连接")
+                    Text("该客户端尚未登录 Google 账号，登录后将自动同步额度")
                         .font(.system(size: 9.5))
                         .foregroundColor(pal.amberAccent)
                     Spacer()
@@ -354,9 +358,9 @@ struct FloatingHUDView: View {
                         vm.openCLIOnboarding(inst)
                     } label: {
                         HStack(spacing: 3) {
-                            Image(systemName: "terminal.fill")
+                            Image(systemName: "person.crop.circle")
                                 .font(.system(size: 8.5))
-                            Text("首次确认")
+                            Text("去登录")
                                 .font(.system(size: 9.5, weight: .bold))
                         }
                         .foregroundColor(.black)
@@ -368,7 +372,7 @@ struct FloatingHUDView: View {
                     .buttonStyle(.plain)
                 }
             } else if q.status == .loading {
-                Text("正在自动连接 CLI 同步官方额度...")
+                Text("正在自动同步官方额度...")
                     .font(.system(size: 9.5))
                     .foregroundColor(pal.textMuted)
             }
@@ -562,7 +566,7 @@ struct FloatingHUDView: View {
                     }
                 }
             } else if q.status == .loading {
-                Text("正在自动连接 CLI 同步官方额度...")
+                Text("正在自动同步官方额度...")
                     .font(.system(size: 10))
                     .foregroundColor(pal.textMuted)
             } else if q.status == .needsCLIOnboarding {
@@ -570,9 +574,9 @@ struct FloatingHUDView: View {
                     vm.openCLIOnboarding(inst)
                 } label: {
                     HStack(spacing: 4) {
-                        Image(systemName: "terminal.fill")
+                        Image(systemName: "person.crop.circle")
                             .font(.system(size: 9))
-                        Text("首次确认 CLI（仅需 1 次）")
+                        Text("去客户端登录 Google 账号")
                             .font(.system(size: 9.5, weight: .semibold))
                     }
                     .foregroundColor(.black)
@@ -582,7 +586,7 @@ struct FloatingHUDView: View {
                     .clipShape(RoundedRectangle(cornerRadius: 6))
                 }
                 .buttonStyle(.plain)
-                .help("新沙盒仅需在终端确认一次官方条款，之后重启/重开均永久自动连接")
+                .help("在 Antigravity 客户端完成 Google 登录后，Hub 将全自动同步官方额度")
             } else {
                 Button {
                     vm.refreshOfficialQuotas(force: true)

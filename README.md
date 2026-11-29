@@ -176,8 +176,8 @@ bash scripts/uninstall-instance.sh --id pro2 --name "Antigravity Pro 2"  # 移�
 
 - **Q：Windows 可以用吗？**  
   A：当前 V1.0 为 **macOS 原生 SwiftUI 版**；**Windows 跨平台版已列入 V1.5 重点开发路线图**，欢迎在 Issues 留言反馈需求！
-- **Q：第 2 / 第 3 个隔离账号刚打开时为什么提示「激活 CLI」？**  
-  A：每个新隔离沙盒首次调用官方 `agy` CLI 时，Google 官方会弹出一次性「主题与服务条款确认」向导。为严格遵守用户知情原则，Hub 不会替你后台自动同意条款——只需点击黄色 **「激活 CLI」** 在弹出的终端里回车确认一次，完成后几秒内即自动同步，以后永久免再次操作。
+- **Q：需要手动在终端「激活 CLI」或敲命令吗？**  
+  A：**完全不需要！** Hub 通过官方 `agy --print "/usage" --output-format json` 非交互接口直接同步（0 Token 消耗），只要你的 Antigravity 客户端（含任意第 2 / 第 3 个新建隔离沙盒）已登录 Google 账号，安装打开 Hub 即全自动读取 5h / 周剩余额度与精准刷新倒计时，全程免打开终端、免英文交互。
 - **Q：项目包含 Antigravity Desktop 界面汉化补丁吗？**  
   A：出于安全与稳定性考虑，本项目坚持**100% 零侵入、绝不篡改 `/Applications/Antigravity.app` 内部签名文件**（拆包替换 `app.asar` 会破坏 macOS 代码签名且每次官方更新均会被覆盖，存在闪退与掉登录风险）。Antigravity Desktop 当前官方原生界面以英文为主，建议通过官方文档支持的全局规则（Rules）固定 AI 全程使用简体中文回复与思考；如需桌面界面汉化，请自行评估并谨慎选用社区独立的汉化方案。
 

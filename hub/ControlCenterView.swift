@@ -539,15 +539,15 @@ struct ControlCenterView: View {
             case .needsCLIOnboarding:
                 HStack(spacing: 8) {
                     VStack(alignment: .leading, spacing: 2) {
-                        Text("新沙盒首次使用：需确认一次官方 CLI 条款")
+                        Text("该客户端尚未登录 Google 账号")
                             .font(.system(size: 10.5, weight: .semibold))
                             .foregroundColor(pal.amberAccent)
-                        Text("仅需确认 1 次（之后重启/重开均永久自动连接）")
+                        Text("在客户端内登录 Google 账号后，Hub 将全自动同步官方额度（免任何终端操作）")
                             .font(.system(size: 9.5))
                             .foregroundColor(pal.textMuted)
                     }
                     Spacer()
-                    Button("首次确认") {
+                    Button("打开登录") {
                         vm.openCLIOnboarding(inst)
                     }
                     .font(.system(size: 10, weight: .semibold))

@@ -195,6 +195,8 @@ final class HubViewModel: ObservableObject {
     nonisolated private static func latestCLIStateMtime(forHome homePath: String) -> Date {
         let fm = FileManager.default
         let candidates = [
+            ".gemini/antigravity/antigravity_state.pbtxt",
+            "Library/Keychains/login.keychain-db",
             ".gemini/antigravity-cli/settings.json",
             ".gemini/antigravity-cli/jetski_state.pbtxt",
             ".gemini/antigravity-cli/history.jsonl",
@@ -237,9 +239,13 @@ final class HubViewModel: ObservableObject {
         quotaInFlightHomes.insert(homePath)
         isFetchingOfficialQuotas = true
         let fetcher = self.quotaFetcher
+        let diskCachedBefore = self.settings.cachedBadge(forHome: homePath)
+        let prevCachedBefore = self.quotaCacheByHome[homePath]
+        let needMetadata = (prevCachedBefore?.planDisplayName ?? diskCachedBefore?.planDisplayName) == nil
+            || (prevCachedBefore?.accountEmail ?? diskCachedBefore?.accountEmail) == nil
 
         DispatchQueue.global(qos: .utility).async { [weak self] in
-            let snap = fetcher.fetchOfficialQuota(forHomePath: homePath)
+            let snap = fetcher.fetchOfficialQuota(forHomePath: homePath, needMetadata: needMetadata)
             DispatchQueue.main.async {
                 guard let self = self else { return }
                 self.quotaInFlightHomes.remove(homePath)
@@ -446,8 +452,10 @@ final class HubViewModel: ObservableObject {
         let now = Date()
         onboardingRequestedAt[inst.homePath] = now
         lastAutoProbeAt[inst.homePath] = now
-        processTracker.openCLIOnboardingInTerminal(for: inst)
-        showToast("已打开终端，完成一次确认后将自动同步官方额度")
+        // Focus/launch the Antigravity app directly so user signs into Google in the familiar GUI —
+        // zero English Terminal wizard required!
+        processTracker.focusOrLaunch(instance: inst)
+        showToast("已切至 \(inst.appDisplayName)，登录后将全自动同步官方额度")
     }
 
     func activateSmartRouter() {
