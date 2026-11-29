@@ -21,7 +21,7 @@ final class OfficialQuotaFetcher: @unchecked Sendable {
         return nil
     }
 
-    func fetchOfficialQuota(forHomePath homePath: String, timeoutSeconds: TimeInterval = 16.0) -> OfficialQuotaSnapshot {
+    func fetchOfficialQuota(forHomePath homePath: String, timeoutSeconds: TimeInterval = 22.0) -> OfficialQuotaSnapshot {
         guard let agyPath = resolveAgyBinaryPath() else {
             return OfficialQuotaSnapshot(status: .cliNotFound)
         }
@@ -64,7 +64,10 @@ final class OfficialQuotaFetcher: @unchecked Sendable {
 
         var rawBuf = Data()
         let start = Date()
+        var shortcutsSeenAt: Date? = nil
         var sentUsage = false
+        var sentUsageAt: Date? = nil
+        var sentSecondEnter = false
         var detectedOnboarding = false
         var readChunk = [UInt8](repeating: 0, count: 16384)
 
@@ -72,9 +75,12 @@ final class OfficialQuotaFetcher: @unchecked Sendable {
         let workspaceNeedle = Data("Google Workspace".utf8)
         let shortcutsNeedle = Data("shortcuts".utf8)
         let tokyoNeedle = Data("tokyo night".utf8)
+        let colorSchemeNeedle = Data("Choose your color scheme".utf8)
         let tosNeedle = Data("Terms of Service".utf8)
+        let modelsQuotaNeedle = Data("Models & Quota".utf8)
         let claudeNeedle = Data("CLAUDE AND GPT MODELS".utf8)
-        let escCloseNeedle = Data("esc Close".utf8)
+        let withinGroupNeedle = Data("Within each group".utf8)
+        let fiveHourNeedle = Data("Five Hour Limit Remaining".utf8)
 
         while Date().timeIntervalSince(start) < timeoutSeconds {
             var pfd = pollfd(fd: readFD, events: Int16(POLLIN), revents: 0)
@@ -92,40 +98,67 @@ final class OfficialQuotaFetcher: @unchecked Sendable {
                 break
             }
 
-            let elapsed = Date().timeIntervalSince(start)
+            let now = Date()
+            let elapsed = now.timeIntervalSince(start)
 
-            // Detect first-time CLI onboarding wizard (never auto-accept ToS)
-            if !sentUsage && elapsed > 2.2 {
-                if rawBuf.range(of: tokyoNeedle) != nil || rawBuf.range(of: tosNeedle) != nil {
+            // Detect genuine first-time CLI onboarding wizard (never auto-accept ToS)
+            if !sentUsage && elapsed > 1.8 {
+                if rawBuf.range(of: colorSchemeNeedle) != nil
+                    || rawBuf.range(of: tokyoNeedle) != nil
+                    || rawBuf.range(of: tosNeedle) != nil {
                     detectedOnboarding = true
                     break
                 }
             }
 
-            // Wait until subscription banner "(Google AI ...)" appears (typically ~3.5-5.5s) or 8.0s fallback for Free accounts, then send /usage
+            if shortcutsSeenAt == nil && rawBuf.range(of: shortcutsNeedle) != nil {
+                shortcutsSeenAt = now
+            }
+
+            // Wait until subscription banner "(Google AI ...)" appears (typically ~4.5s)
+            // or 4.8s after "? for shortcuts" first rendered (for Free / slower accounts)
             let hasPlanBanner = (rawBuf.range(of: googleAINeedle) != nil || rawBuf.range(of: workspaceNeedle) != nil)
-            if !sentUsage && (hasPlanBanner || (rawBuf.range(of: shortcutsNeedle) != nil && elapsed > 8.0)) {
-                usleep(280_000)
+            let shortcutsSettled = shortcutsSeenAt.map { now.timeIntervalSince($0) >= 4.8 } ?? false
+            if !sentUsage && (hasPlanBanner || shortcutsSettled) {
+                usleep(260_000)
                 // Drain any trailing bytes of the tier name (e.g. "Ultra" / "Pro") before sending /usage
                 while true {
                     let n = read(readFD, &readChunk, readChunk.count)
                     if n > 0 { rawBuf.append(contentsOf: readChunk[0..<n]) } else { break }
                 }
-                let cmd = Array("/usage\r".utf8)
-                _ = write(writeFD, cmd, cmd.count)
+                // Split "/usage" and "\r" so the slash-command dropdown never swallows Enter
+                let cmdText = Array("/usage".utf8)
+                _ = write(writeFD, cmdText, cmdText.count)
+                usleep(180_000)
+                let enterKey: [UInt8] = [0x0D]
+                _ = write(writeFD, enterKey, enterKey.count)
                 sentUsage = true
+                sentUsageAt = Date()
             }
 
-            // Stop promptly as soon as both Gemini and Claude/GPT quota sections finish rendering
-            if sentUsage &&
-               rawBuf.range(of: claudeNeedle) != nil &&
-               rawBuf.range(of: escCloseNeedle) != nil {
-                usleep(300_000)
-                while true {
-                    let n = read(readFD, &readChunk, readChunk.count)
-                    if n > 0 { rawBuf.append(contentsOf: readChunk[0..<n]) } else { break }
+            // Safety net: if autocomplete menu ate the first Enter and "Models & Quota" hasn't opened after 2.8s, press Enter once more
+            if sentUsage && !sentSecondEnter,
+               let suAt = sentUsageAt,
+               now.timeIntervalSince(suAt) >= 2.8,
+               rawBuf.range(of: modelsQuotaNeedle) == nil {
+                let enterKey: [UInt8] = [0x0D]
+                _ = write(writeFD, enterKey, enterKey.count)
+                sentSecondEnter = true
+            }
+
+            // ANSI-safe completion check: finish promptly (~5s total) once both Gemini & Claude/GPT quota blocks finish rendering
+            if sentUsage, let claudeRange = rawBuf.range(of: claudeNeedle) {
+                let afterClaude = rawBuf[claudeRange.upperBound...]
+                let claudeFinished = rawBuf.range(of: withinGroupNeedle) != nil
+                    || (afterClaude.range(of: fiveHourNeedle) != nil && afterClaude.contains(UInt8(ascii: "%")))
+                if claudeFinished {
+                    usleep(280_000)
+                    while true {
+                        let n = read(readFD, &readChunk, readChunk.count)
+                        if n > 0 { rawBuf.append(contentsOf: readChunk[0..<n]) } else { break }
+                    }
+                    break
                 }
-                break
             }
         }
 
@@ -227,10 +260,17 @@ final class OfficialQuotaFetcher: @unchecked Sendable {
 
         if snap.gemini5h != nil || snap.geminiWeekly != nil {
             snap.status = .loaded
-        } else if cleaned.localizedCaseInsensitiveContains("not signed in") || cleaned.localizedCaseInsensitiveContains("sign in") {
+        } else if cleaned.contains("Choose your color scheme")
+            || cleaned.contains("Terms of Service")
+            || cleaned.localizedCaseInsensitiveContains("Sign in with Google")
+            || cleaned.localizedCaseInsensitiveContains("Visit the following URL")
+            || cleaned.localizedCaseInsensitiveContains("Press Enter to sign in") {
             snap.status = .needsCLIOnboarding
+        } else if cleaned.contains("Signing in...") || cleaned.contains("Loading quota summary") {
+            // Transient cold-start auth/sync after process restart — NEVER misclassify as needsCLIOnboarding!
+            snap.status = .unavailable("CLI 冷启动连接中，正在自动重试...")
         } else {
-            snap.status = .unavailable("暂未读取到官方额度")
+            snap.status = .unavailable("暂未读取到官方额度，正在自动重试...")
         }
 
         return snap

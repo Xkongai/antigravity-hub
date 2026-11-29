@@ -539,15 +539,15 @@ struct ControlCenterView: View {
             case .needsCLIOnboarding:
                 HStack(spacing: 8) {
                     VStack(alignment: .leading, spacing: 2) {
-                        Text("需完成该沙盒的 CLI 首次确认以显示官方额度")
+                        Text("新沙盒首次使用：需确认一次官方 CLI 条款")
                             .font(.system(size: 10.5, weight: .semibold))
                             .foregroundColor(pal.amberAccent)
-                        Text("点击右侧在终端完成一次确认，完成后将自动同步")
+                        Text("仅需确认 1 次（之后重启/重开均永久自动连接）")
                             .font(.system(size: 9.5))
                             .foregroundColor(pal.textMuted)
                     }
                     Spacer()
-                    Button("激活 CLI") {
+                    Button("首次确认") {
                         vm.openCLIOnboarding(inst)
                     }
                     .font(.system(size: 10, weight: .semibold))
@@ -566,9 +566,22 @@ struct ControlCenterView: View {
                     .font(.system(size: 10.5))
                     .foregroundColor(Color(hex: "#E11D48"))
             case .unavailable(let reason):
-                Text("官方额度暂不可用：\(reason)")
-                    .font(.system(size: 10.5))
-                    .foregroundColor(pal.textMuted)
+                HStack(spacing: 8) {
+                    Text("官方额度暂不可用：\(reason)")
+                        .font(.system(size: 10.5))
+                        .foregroundColor(pal.textMuted)
+                    Spacer()
+                    Button("重试") {
+                        vm.refreshOfficialQuotas(force: true)
+                    }
+                    .font(.system(size: 9.5, weight: .semibold))
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 3.5)
+                    .background(pal.controlSurface)
+                    .foregroundColor(pal.textPrimary)
+                    .clipShape(RoundedRectangle(cornerRadius: 5))
+                    .buttonStyle(.plain)
+                }
             }
 
             let share = inst.metrics.todayModelShare.hasData ? inst.metrics.todayModelShare : inst.metrics.monthModelShare

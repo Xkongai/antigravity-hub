@@ -254,13 +254,13 @@ final class ProcessTracker: @unchecked Sendable {
 
         clear
         echo "============================================================"
-        echo "  Antigravity Hub — 激活官方额度同步: $APP_LABEL"
+        echo "  Antigravity Hub — 新沙盒首次确认: $APP_LABEL"
         echo "============================================================"
-        echo "请在下方官方 CLI 首次向导中完成一次性确认："
-        echo "  1. 选主题界面直接按 [回车] (Next)"
-        echo "  2. 条款确认界面按方向键选中 [Done] 后按 [回车]"
-        echo "  3. 进入 CLI 主界面看到输入框后，按 Ctrl+C 退出或直接关闭本窗口"
-        echo "     Antigravity Hub 将在数秒内自动同步该账号的精准额度！"
+        echo "【仅需操作 1 次，之后重启/重开均永久自动连接】"
+        echo "  1. 选配色主题界面：直接按 [回车] (Next)"
+        echo "  2. 官方条款界面：按方向键选中 [Done] 后按 [回车]"
+        echo "  3. 看到 > 输入框后，直接关掉本终端窗口即可"
+        echo "     Antigravity Hub 将在 3 秒内自动同步精准额度！"
         echo "============================================================"
         echo ""
 

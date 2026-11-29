@@ -101,7 +101,7 @@ struct FloatingHUDView: View {
                         }
                     }
                 } else if q.status == .loading {
-                    Text("同步官方额度...")
+                    Text("自动连接 CLI 中...")
                         .font(.system(size: 10))
                         .foregroundColor(pal.textMuted)
                         .fixedSize()
@@ -112,7 +112,7 @@ struct FloatingHUDView: View {
                         HStack(spacing: 3) {
                             Image(systemName: "terminal.fill")
                                 .font(.system(size: 8.5))
-                            Text("激活 CLI 额度")
+                            Text("首次确认 CLI")
                                 .font(.system(size: 9.5, weight: .bold))
                                 .fixedSize()
                         }
@@ -123,7 +123,25 @@ struct FloatingHUDView: View {
                         .clipShape(Capsule())
                     }
                     .buttonStyle(.plain)
-                    .help("打开终端完成一次官方 CLI 确认即可同步精准额度")
+                    .help("新沙盒仅需在终端确认一次官方条款，之后永久自动连接")
+                } else {
+                    Button {
+                        vm.refreshOfficialQuotas(force: true)
+                    } label: {
+                        HStack(spacing: 3) {
+                            Image(systemName: "arrow.clockwise")
+                                .font(.system(size: 8.5))
+                            Text("重连额度")
+                                .font(.system(size: 9.5, weight: .semibold))
+                                .fixedSize()
+                        }
+                        .foregroundColor(pal.textSecondary)
+                        .padding(.horizontal, 7)
+                        .padding(.vertical, 2.5)
+                        .background(pal.controlSurface)
+                        .clipShape(Capsule())
+                    }
+                    .buttonStyle(.plain)
                 }
 
                 dividerLine
@@ -328,7 +346,7 @@ struct FloatingHUDView: View {
                 }
             } else if q.status == .needsCLIOnboarding {
                 HStack(spacing: 8) {
-                    Text("需完成一次终端 CLI 确认以同步官方额度")
+                    Text("新沙盒仅需确认 1 次官方 CLI 条款，之后永久自动连接")
                         .font(.system(size: 9.5))
                         .foregroundColor(pal.amberAccent)
                     Spacer()
@@ -338,7 +356,7 @@ struct FloatingHUDView: View {
                         HStack(spacing: 3) {
                             Image(systemName: "terminal.fill")
                                 .font(.system(size: 8.5))
-                            Text("激活 CLI")
+                            Text("首次确认")
                                 .font(.system(size: 9.5, weight: .bold))
                         }
                         .foregroundColor(.black)
@@ -350,7 +368,7 @@ struct FloatingHUDView: View {
                     .buttonStyle(.plain)
                 }
             } else if q.status == .loading {
-                Text("正在同步官方额度...")
+                Text("正在自动连接 CLI 同步官方额度...")
                     .font(.system(size: 9.5))
                     .foregroundColor(pal.textMuted)
             }
@@ -544,7 +562,7 @@ struct FloatingHUDView: View {
                     }
                 }
             } else if q.status == .loading {
-                Text("正在同步官方额度...")
+                Text("正在自动连接 CLI 同步官方额度...")
                     .font(.system(size: 10))
                     .foregroundColor(pal.textMuted)
             } else if q.status == .needsCLIOnboarding {
@@ -554,7 +572,7 @@ struct FloatingHUDView: View {
                     HStack(spacing: 4) {
                         Image(systemName: "terminal.fill")
                             .font(.system(size: 9))
-                        Text("点此激活 CLI 官方额度")
+                        Text("首次确认 CLI（仅需 1 次）")
                             .font(.system(size: 9.5, weight: .semibold))
                     }
                     .foregroundColor(.black)
@@ -564,11 +582,24 @@ struct FloatingHUDView: View {
                     .clipShape(RoundedRectangle(cornerRadius: 6))
                 }
                 .buttonStyle(.plain)
-                .help("在终端完成一次官方 CLI 确认即可自动同步精准额度")
+                .help("新沙盒仅需在终端确认一次官方条款，之后重启/重开均永久自动连接")
             } else {
-                Text("官方额度暂不可用")
-                    .font(.system(size: 9.5))
-                    .foregroundColor(pal.textMuted)
+                Button {
+                    vm.refreshOfficialQuotas(force: true)
+                } label: {
+                    HStack(spacing: 4) {
+                        Image(systemName: "arrow.clockwise")
+                            .font(.system(size: 9))
+                        Text("点击重试同步额度")
+                            .font(.system(size: 9.5, weight: .medium))
+                    }
+                    .foregroundColor(pal.textSecondary)
+                    .frame(maxWidth: .infinity)
+                    .padding(.vertical, 5)
+                    .background(pal.controlSurface)
+                    .clipShape(RoundedRectangle(cornerRadius: 6))
+                }
+                .buttonStyle(.plain)
             }
 
             Divider().opacity(pal.dividerOpacity)

@@ -31,6 +31,8 @@ final class HubViewModel: ObservableObject {
     private var quotaInFlightHomes: Set<String> = []
     private var onboardingRequestedAt: [String: Date] = [:]
     private var lastAutoProbeAt: [String: Date] = [:]
+    private var transientRetryCountByHome: [String: Int] = [:]
+    private var transientRetryTasks: [String: DispatchWorkItem] = [:]
 
     var onHUDLayoutNeedUpdate: (() -> Void)?
     var onMenuBarNeedUpdate: (() -> Void)?
@@ -137,10 +139,10 @@ final class HubViewModel: ObservableObject {
                             let lastProbe = lastProbes[home] ?? prevQ.fetchedAt ?? .distantPast
                             let recentlyActivated: Bool = {
                                 guard let reqAt = onboardingRequested[home] else { return false }
-                                return now.timeIntervalSince(reqAt) < 300 && now.timeIntervalSince(lastProbe) >= 10.0
+                                return now.timeIntervalSince(reqAt) < 300 && now.timeIntervalSince(lastProbe) >= 5.0
                             }()
                             let stateFileTouched: Bool = {
-                                guard now.timeIntervalSince(lastProbe) >= 8.0 else { return false }
+                                guard now.timeIntervalSince(lastProbe) >= 3.5 else { return false }
                                 let latest = Self.latestCLIStateMtime(forHome: home)
                                 return latest > (prevQ.fetchedAt ?? .distantPast)
                             }()
@@ -182,6 +184,7 @@ final class HubViewModel: ObservableObject {
                     let probeNow = Date()
                     for h in newlyStartedHomes {
                         self.lastAutoProbeAt[h] = probeNow
+                        self.transientRetryCountByHome[h] = 0
                         self.fetchOfficialQuotaForHome(h, force: true)
                     }
                 }
@@ -210,6 +213,11 @@ final class HubViewModel: ObservableObject {
     }
 
     func refreshOfficialQuotas(force: Bool) {
+        if force {
+            transientRetryCountByHome.removeAll()
+            for (_, item) in transientRetryTasks { item.cancel() }
+            transientRetryTasks.removeAll()
+        }
         let activeHomes = runningInstances.map { $0.homePath }
         guard !activeHomes.isEmpty else { return }
         for home in activeHomes {
@@ -236,9 +244,15 @@ final class HubViewModel: ObservableObject {
                 guard let self = self else { return }
                 self.quotaInFlightHomes.remove(homePath)
                 self.isFetchingOfficialQuotas = !self.quotaInFlightHomes.isEmpty
+
+                let prev = self.quotaCacheByHome[homePath]
                 var mergedSnap = snap
-                if mergedSnap.status == .loaded {
-                    let prev = self.quotaCacheByHome[homePath]
+
+                switch mergedSnap.status {
+                case .loaded:
+                    self.transientRetryCountByHome[homePath] = 0
+                    self.transientRetryTasks.removeValue(forKey: homePath)?.cancel()
+
                     let diskCached = self.settings.cachedBadge(forHome: homePath)
                     let prevEmail = prev?.accountEmail ?? diskCached?.accountEmail
                     let prevPlan = prev?.planDisplayName ?? diskCached?.planDisplayName
@@ -252,7 +266,44 @@ final class HubViewModel: ObservableObject {
                         planDisplayName: mergedSnap.planDisplayName,
                         accountEmail: mergedSnap.accountEmail
                     )
+
+                case .unavailable:
+                    // Auto-retry transient cold-start CLI connection smoothly (4s -> 10s -> 20s)
+                    let isStillRunning = self.instances.contains(where: { $0.homePath == homePath && $0.isRunning })
+                    let attempt = self.transientRetryCountByHome[homePath] ?? 0
+                    let retryDelays: [TimeInterval] = [4.0, 10.0, 20.0]
+
+                    // Keep previously loaded numbers on transient background refresh hiccups so HUD never blanks out
+                    if let existing = prev, existing.status == .loaded {
+                        mergedSnap = existing
+                    } else if isStillRunning && attempt < retryDelays.count {
+                        var loadingSnap = OfficialQuotaSnapshot(status: .loading)
+                        let diskCached = self.settings.cachedBadge(forHome: homePath)
+                        loadingSnap.planDisplayName = prev?.planDisplayName ?? diskCached?.planDisplayName
+                        loadingSnap.accountEmail = prev?.accountEmail ?? diskCached?.accountEmail
+                        mergedSnap = loadingSnap
+                    }
+
+                    if isStillRunning && attempt < retryDelays.count {
+                        self.transientRetryCountByHome[homePath] = attempt + 1
+                        self.transientRetryTasks.removeValue(forKey: homePath)?.cancel()
+                        let delay = retryDelays[attempt]
+                        let work = DispatchWorkItem { [weak self] in
+                            guard let self = self else { return }
+                            self.transientRetryTasks.removeValue(forKey: homePath)
+                            if self.instances.contains(where: { $0.homePath == homePath && $0.isRunning }) {
+                                self.fetchOfficialQuotaForHome(homePath, force: true)
+                            }
+                        }
+                        self.transientRetryTasks[homePath] = work
+                        DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: work)
+                    }
+
+                case .needsCLIOnboarding, .cliNotFound, .loading:
+                    self.transientRetryCountByHome[homePath] = 0
+                    self.transientRetryTasks.removeValue(forKey: homePath)?.cancel()
                 }
+
                 self.quotaCacheByHome[homePath] = mergedSnap
                 var syncedName: String? = nil
                 for i in self.instances.indices where self.instances[i].homePath == homePath {
