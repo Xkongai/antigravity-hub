@@ -167,11 +167,13 @@ bash scripts/uninstall-instance.sh --id pro2 --name "Antigravity Pro 2"  # 移�
 
 > 位于仓库 `windows/` 目录，采用 **C# WPF（.NET 8）原生单文件架构**，零 Chromium 体积负担、支持 PerMonitorV2 高 DPI、无焦点置顶悬浮窗（`WS_EX_NOACTIVATE`）、系统托盘、右上角滑入式低额度预警、2x AI 算力战报、零额度交接、Windows 沙盒多开隔离及用户级 `HKCU` 智能 OAuth 回调路由（免管理员权限）。
 
-### 方式一：直接下载发布包运行（免安装 .NET 环境）
+### 方式一：直接下载发布包一键安装（免安装 .NET 环境 · 自动捆绑）
 
-1. 前往 GitHub Releases（或 Actions 构建产物）下载 `AntigravityHub-win-x64.zip` 解压到任意目录；
-2. 保持 `AntigravityHub.exe` 与 `AntigravityRouter.exe` 位于同一目录，双击运行 **`AntigravityHub.exe`** 即可常驻系统托盘；
-3. 如使用官方额度同步，请确保已安装新版 `agy` CLI（可在终端运行 `agy update` 升级至 `1.5.x+`）。
+1. 前往 GitHub Releases 下载 **`AntigravityHub-win-x64.zip`** 并解压；
+2. 双击 **`Install-AntigravityHub.cmd`**（或直接双击 `AntigravityHub.exe`）：程序会自动安装到 `%LOCALAPPDATA%\AntigravityHub\` 并**自动绑定 Antigravity 快捷方式**；
+3. 以后每次从桌面或开始菜单打开 Antigravity 时，Hub 会**随之一并启动**；关闭全部 Antigravity 窗口约 8 秒后 **Hub 自动退出（平时 0 后台进程）**；如更习惯类似 Mac 的一直常驻，可在工作台「外观与位置」随时一键切为「独立托盘常驻」；
+4. 需要清理时可直接在 **Windows 设置 → 应用 → Antigravity Hub → 卸载**（或运行 `Uninstall-AntigravityHub.cmd`），会自动恢复原版 Antigravity 快捷方式与官方回调；
+5. 如使用官方额度同步，请确保已安装新版 `agy` CLI（可在终端运行 `agy update` 升级至 `1.5.x+`）。
 
 ### 方式二：源码构建原生单文件 `.exe`（Windows 10 / 11 + .NET 8 SDK）
 

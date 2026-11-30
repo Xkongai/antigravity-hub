@@ -7,10 +7,21 @@ using AntigravityHub.Models;
 
 namespace AntigravityHub.Services;
 
+public sealed class ShortcutBackupEntry
+{
+    public string TargetPath { get; set; } = string.Empty;
+    public string Arguments { get; set; } = string.Empty;
+    public string WorkingDirectory { get; set; } = string.Empty;
+    public string IconLocation { get; set; } = string.Empty;
+    public string Description { get; set; } = string.Empty;
+}
+
 public sealed class SettingsData
 {
     public HudMode HudMode { get; set; } = HudMode.DynamicIsland;
     public HudBannerStyle HudBannerStyle { get; set; } = HudBannerStyle.Solid;
+    public HubRunMode RunMode { get; set; } = HubRunMode.BundledWithAntigravity;
+    public bool HasCompletedFirstRunAutoBind { get; set; }
     public AppAppearanceMode AppearanceMode { get; set; } = AppAppearanceMode.System;
     public IslandAnchor IslandAnchor { get; set; } = IslandAnchor.TopCenter;
     public SideRailEdge SideRailEdge { get; set; } = SideRailEdge.RightEdge;
@@ -30,6 +41,7 @@ public sealed class SettingsData
     public string? OfficialProtocolBackupCommand { get; set; }
 
     public Dictionary<string, CachedAccountBadge> CachedBadgesByHome { get; set; } = new(StringComparer.OrdinalIgnoreCase);
+    public Dictionary<string, ShortcutBackupEntry> ShortcutBackups { get; set; } = new(StringComparer.OrdinalIgnoreCase);
 }
 
 public sealed class SettingsStore : INotifyPropertyChanged
@@ -66,6 +78,18 @@ public sealed class SettingsStore : INotifyPropertyChanged
     {
         get => _data.HudBannerStyle;
         set { if (_data.HudBannerStyle != value) { _data.HudBannerStyle = value; Save(); OnChanged(); } }
+    }
+
+    public HubRunMode RunMode
+    {
+        get => _data.RunMode;
+        set { if (_data.RunMode != value) { _data.RunMode = value; Save(); OnChanged(); } }
+    }
+
+    public bool HasCompletedFirstRunAutoBind
+    {
+        get => _data.HasCompletedFirstRunAutoBind;
+        set { if (_data.HasCompletedFirstRunAutoBind != value) { _data.HasCompletedFirstRunAutoBind = value; Save(); OnChanged(); } }
     }
 
     public AppAppearanceMode AppearanceMode
@@ -218,6 +242,25 @@ public sealed class SettingsStore : INotifyPropertyChanged
         Save();
     }
 
+    public ShortcutBackupEntry? GetShortcutBackup(string shortcutPath) =>
+        _data.ShortcutBackups.TryGetValue(shortcutPath, out var entry) ? entry : null;
+
+    public void SaveShortcutBackup(string shortcutPath, ShortcutBackupEntry entry)
+    {
+        _data.ShortcutBackups[shortcutPath] = entry;
+        Save();
+    }
+
+    public void RemoveShortcutBackup(string shortcutPath)
+    {
+        if (_data.ShortcutBackups.Remove(shortcutPath))
+        {
+            Save();
+        }
+    }
+
+    public IReadOnlyDictionary<string, ShortcutBackupEntry> GetAllShortcutBackups() => _data.ShortcutBackups;
+
     public void ResetAllWindowPositions()
     {
         _data.IslandAnchor = IslandAnchor.TopCenter;
@@ -243,6 +286,7 @@ public sealed class SettingsStore : INotifyPropertyChanged
                 if (loaded != null)
                 {
                     loaded.CachedBadgesByHome ??= new Dictionary<string, CachedAccountBadge>(StringComparer.OrdinalIgnoreCase);
+                    loaded.ShortcutBackups ??= new Dictionary<string, ShortcutBackupEntry>(StringComparer.OrdinalIgnoreCase);
                     return loaded;
                 }
             }

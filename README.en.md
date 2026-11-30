@@ -93,9 +93,12 @@ bash scripts/uninstall-instance.sh --id pro2 --name "Antigravity Pro 2"
 
 ---
 
-## Windows V1.5 (Native Single-File `.exe`)
+## Windows V1.5 (Native Single-File `.exe` + Zero-Config Auto-Bind)
 
 Built with **C# WPF (.NET 8)** under `windows/` with full feature parity: PerMonitorV2 DPI awareness, non-activating floating HUD (`WS_EX_NOACTIVATE`), system tray integration, slide-in low-quota alerts, 2x PNG report card export, zero-quota handover, `--user-data-dir` multi-account sandboxes, and user-level (`HKCU`) Smart OAuth URL routing without Administrator privileges.
+
+- **One-Click Auto-Bind**: Run **`Install-AntigravityHub.cmd`** (or launch `AntigravityHub.exe` once) to deploy into `%LOCALAPPDATA%\AntigravityHub\` and automatically bind your Antigravity shortcuts — **opening Antigravity launches Hub automatically, and closing all Antigravity windows exits Hub cleanly (zero idle background process)**, or switch to **Always Resident** mode inside Settings.
+- **Clean Uninstall**: Uninstall directly from **Windows Settings → Apps → Antigravity Hub** or run `Uninstall-AntigravityHub.cmd` to cleanly restore original Antigravity shortcuts.
 
 ```powershell
 git clone https://github.com/Xkongai/antigravity-hub.git

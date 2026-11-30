@@ -33,6 +33,19 @@ public enum HudBannerStyle
     Gradient
 }
 
+public enum HubRunMode
+{
+    BundledWithAntigravity,
+    AlwaysResident
+}
+
+public enum AntigravityBindingStatus
+{
+    Bound,
+    NotBound,
+    OfficialNotFound
+}
+
 public enum SmartRouterStatus
 {
     Active,
@@ -110,5 +123,19 @@ public static class EnumDisplayExtensions
         HudBannerStyle.Solid => "纯色背景（推荐）",
         HudBannerStyle.Gradient => "流光渐变",
         _ => "纯色背景（推荐）"
+    };
+
+    public static string TitleCN(this HubRunMode mode) => mode switch
+    {
+        HubRunMode.BundledWithAntigravity => "随 Antigravity 一起启停（推荐）",
+        HubRunMode.AlwaysResident => "独立托盘常驻（类似 Mac）",
+        _ => "随 Antigravity 一起启停（推荐）"
+    };
+
+    public static string SubtitleCN(this HubRunMode mode) => mode switch
+    {
+        HubRunMode.BundledWithAntigravity => "自动绑定 Antigravity 图标：打开即启动，全部关闭后自动退出（平时 0 后台）",
+        HubRunMode.AlwaysResident => "保持常驻右下角托盘随时待命，不改动桌面快捷方式，可配合开机自启使用",
+        _ => string.Empty
     };
 }

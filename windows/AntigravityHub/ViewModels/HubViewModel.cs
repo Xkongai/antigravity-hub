@@ -25,6 +25,7 @@ public sealed class HubViewModel : INotifyPropertyChanged
     private readonly HandoverExtractor _handoverExtractor = new();
     private readonly SandboxManager _sandboxManager = new();
     private readonly RouterManager _routerManager = new();
+    private readonly AntigravityBindingManager _bindingManager = new();
     private readonly int _hubPid = Environment.ProcessId;
 
     private readonly Dispatcher _dispatcher;
@@ -43,6 +44,7 @@ public sealed class HubViewModel : INotifyPropertyChanged
     private List<AntigravityInstanceState> _instances = [];
     private ActiveAntigravityWindowInfo? _activeWindowInfo;
     private SmartRouterStatus _routerStatus = SmartRouterStatus.NotInstalled;
+    private AntigravityBindingStatus _bindingStatus = AntigravityBindingStatus.NotBound;
     private bool _isFetchingOfficialQuotas;
     private bool _isCreatingInstance;
     private List<RecentConversationSummary> _recentConversations = [];
@@ -72,6 +74,7 @@ public sealed class HubViewModel : INotifyPropertyChanged
             }
         }
         _instances = discovered;
+        _bindingStatus = _bindingManager.GetBindingStatus();
     }
 
     public List<AntigravityInstanceState> Instances
@@ -90,6 +93,12 @@ public sealed class HubViewModel : INotifyPropertyChanged
     {
         get => _routerStatus;
         private set { if (_routerStatus != value) { _routerStatus = value; OnChanged(); } }
+    }
+
+    public AntigravityBindingStatus BindingStatus
+    {
+        get => _bindingStatus;
+        private set { if (_bindingStatus != value) { _bindingStatus = value; OnChanged(); } }
     }
 
     public bool IsFetchingOfficialQuotas
@@ -625,6 +634,44 @@ public sealed class HubViewModel : INotifyPropertyChanged
     {
         RouterStatus = _routerManager.GetRouterStatus();
         OnControlCenterDataChanged?.Invoke();
+    }
+
+    public void RefreshBindingStatus()
+    {
+        BindingStatus = _bindingManager.GetBindingStatus();
+        OnControlCenterDataChanged?.Invoke();
+    }
+
+    public void SetRunMode(HubRunMode mode)
+    {
+        Settings.RunMode = mode;
+        if (mode == HubRunMode.BundledWithAntigravity)
+        {
+            _bindingManager.EnsureInstalledInCanonicalDir();
+            var (ok, _, msg) = _bindingManager.BindShortcuts();
+            Settings.LaunchAtLogin = false;
+            Settings.HasCompletedFirstRunAutoBind = true;
+            BindingStatus = _bindingManager.GetBindingStatus();
+            NotifyHudSettingsChanged();
+            ShowToast(ok ? "已绑定到 Antigravity！打开即启动，全关自动退出" : msg);
+        }
+        else
+        {
+            _bindingManager.UnbindAndRestoreShortcuts();
+            BindingStatus = _bindingManager.GetBindingStatus();
+            NotifyHudSettingsChanged();
+            ShowToast("已切换为独立托盘常驻，并自动恢复官方 Antigravity 快捷方式");
+        }
+    }
+
+    public void RebindAntigravityShortcuts()
+    {
+        _bindingManager.EnsureInstalledInCanonicalDir();
+        var (ok, _, msg) = _bindingManager.BindShortcuts();
+        Settings.HasCompletedFirstRunAutoBind = true;
+        BindingStatus = _bindingManager.GetBindingStatus();
+        NotifyHudSettingsChanged();
+        ShowToast(ok ? msg : msg);
     }
 
     public void ActivateSmartRouter()

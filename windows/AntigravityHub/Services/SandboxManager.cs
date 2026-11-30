@@ -78,6 +78,8 @@ public sealed partial class SandboxManager
             var cmdContent =
                 "@echo off\r\n" +
                 "chcp 65001 >nul 2>&1\r\n" +
+                "set \"AHUB_REAL_LOCALAPPDATA=%LOCALAPPDATA%\"\r\n" +
+                "if exist \"%AHUB_REAL_LOCALAPPDATA%\\AntigravityHub\\AntigravityHub.exe\" start \"\" \"%AHUB_REAL_LOCALAPPDATA%\\AntigravityHub\\AntigravityHub.exe\" --launched-from-sandbox\r\n" +
                 "set \"SANDBOX_HOME=%~dp0\"\r\n" +
                 "if \"%SANDBOX_HOME:~-1%\"==\"\\\" set \"SANDBOX_HOME=%SANDBOX_HOME:~0,-1%\"\r\n" +
                 "set \"USERPROFILE=%SANDBOX_HOME%\"\r\n" +
@@ -375,6 +377,44 @@ public sealed partial class SandboxManager
 
         using var proc = Process.Start(psi);
         proc?.WaitForExit(6000);
+    }
+
+    public static void EnsureExistingSandboxLaunchersTriggerHub()
+    {
+        const string triggerBlock =
+            "set \"AHUB_REAL_LOCALAPPDATA=%LOCALAPPDATA%\"\r\n" +
+            "if exist \"%AHUB_REAL_LOCALAPPDATA%\\AntigravityHub\\AntigravityHub.exe\" start \"\" \"%AHUB_REAL_LOCALAPPDATA%\\AntigravityHub\\AntigravityHub.exe\" --launched-from-sandbox\r\n";
+
+        try
+        {
+            var realHome = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
+            foreach (var dir in Directory.EnumerateDirectories(realHome, ".antigravity-*-home"))
+            {
+                var launchCmd = Path.Combine(dir, "launch.cmd");
+                if (!File.Exists(launchCmd)) continue;
+                var text = File.ReadAllText(launchCmd);
+                if (text.Contains("--launched-from-sandbox", StringComparison.OrdinalIgnoreCase))
+                    continue;
+
+                string updated;
+                const string chcpMarker = "chcp 65001 >nul 2>&1\r\n";
+                const string chcpMarkerLf = "chcp 65001 >nul 2>&1\n";
+                if (text.Contains(chcpMarker, StringComparison.Ordinal))
+                    updated = text.Replace(chcpMarker, chcpMarker + triggerBlock, StringComparison.Ordinal);
+                else if (text.Contains(chcpMarkerLf, StringComparison.Ordinal))
+                    updated = text.Replace(chcpMarkerLf, chcpMarkerLf + triggerBlock, StringComparison.Ordinal);
+                else if (text.StartsWith("@echo off\r\n", StringComparison.OrdinalIgnoreCase))
+                    updated = "@echo off\r\n" + triggerBlock + text["@echo off\r\n".Length..];
+                else
+                    updated = triggerBlock + text;
+
+                File.WriteAllText(launchCmd, updated, new UTF8Encoding(false));
+            }
+        }
+        catch
+        {
+            // Best-effort upgrade of existing sandbox launchers
+        }
     }
 
     private sealed class SandboxMeta

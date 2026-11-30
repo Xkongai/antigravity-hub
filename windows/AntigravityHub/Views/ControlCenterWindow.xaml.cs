@@ -502,6 +502,8 @@ public partial class ControlCenterWindow : Window
                 sb.Append('|').Append((int)_vm.Settings.AppearanceMode)
                   .Append('|').Append((int)_vm.Settings.HudMode)
                   .Append('|').Append((int)_vm.Settings.HudBannerStyle)
+                  .Append('|').Append((int)_vm.Settings.RunMode)
+                  .Append('|').Append((int)_vm.BindingStatus)
                   .Append('|').Append((int)_vm.Settings.IslandAnchor)
                   .Append('|').Append((int)_vm.Settings.SideRailEdge)
                   .Append('|').Append(_vm.Settings.ShowTrayTooltipQuota ? '1' : '0')
@@ -1916,17 +1918,98 @@ public partial class ControlCenterWindow : Window
         }
         stack.Children.Add(BuildSectionCard(pal, "悬浮框显示策略（窗口跟随 vs 全局顶层常驻）", policyStack));
 
-        // 4. System Behavior, Alerts & Privacy
-        var sysStack = new StackPanel { Orientation = WpfOrientation.Vertical };
-        sysStack.Children.Add(BuildCheckRow(
-            pal,
-            "开机自动启动 Antigravity Hub（登录 Windows 自动常驻托盘）",
-            _vm.Settings.LaunchAtLogin,
-            v =>
+        // 4. Launch & Antigravity Auto-Binding Mode
+        var runModeStack = new StackPanel { Orientation = WpfOrientation.Vertical };
+        foreach (var rm in Enum.GetValues<HubRunMode>())
+        {
+            var selected = _vm.Settings.RunMode == rm;
+            runModeStack.Children.Add(BuildRunModeOptionCard(pal, rm, selected, () => _vm.SetRunMode(rm)));
+        }
+
+        if (_vm.Settings.RunMode == HubRunMode.BundledWithAntigravity)
+        {
+            var bindRow = new Grid { Margin = new Thickness(0, 2, 0, 0) };
+            bindRow.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+            bindRow.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+
+            var (statusText, statusBrush, btnLabel, btnBg, btnFg, tone) = _vm.BindingStatus switch
             {
-                _vm.Settings.LaunchAtLogin = v;
-                _vm.ShowToast(v ? "已开启开机自动启动" : "已关闭开机自动启动");
-            }));
+                AntigravityBindingStatus.Bound => (
+                    "✓ 已自动绑定 Antigravity 快捷方式（打开即启、全关自动退出）",
+                    pal.GreenStatus,
+                    "重新绑定",
+                    pal.ControlSurface,
+                    pal.TextPrimary,
+                    ButtonTone.Neutral),
+                AntigravityBindingStatus.OfficialNotFound => (
+                    "⚠ 暂未检测到官方 Antigravity 客户端，安装后可一键绑定",
+                    pal.AmberAccent,
+                    "重新检测",
+                    pal.ControlSurface,
+                    pal.TextPrimary,
+                    ButtonTone.Neutral),
+                _ => (
+                    "⚠ 快捷方式尚未绑定（点击右侧一键自动绑定）",
+                    pal.AmberAccent,
+                    "一键绑定",
+                    HubPalette.Brush("#6366F1"),
+                    Brushes.White,
+                    ButtonTone.Vibrant)
+            };
+
+            var statusLbl = new TextBlock
+            {
+                Text = statusText,
+                FontSize = 10,
+                FontWeight = FontWeights.Medium,
+                Foreground = statusBrush,
+                TextWrapping = TextWrapping.Wrap,
+                VerticalAlignment = WpfVerticalAlignment.Center,
+                Margin = new Thickness(0, 0, 8, 0)
+            };
+            Grid.SetColumn(statusLbl, 0);
+            bindRow.Children.Add(statusLbl);
+
+            var bindBtn = CreateSimpleButton(
+                btnLabel,
+                pal,
+                btnBg,
+                btnFg,
+                6,
+                new Thickness(9, 4.5, 9, 4.5),
+                () => _vm.RebindAntigravityShortcuts(),
+                tone);
+            Grid.SetColumn(bindBtn, 1);
+            bindRow.Children.Add(bindBtn);
+            runModeStack.Children.Add(bindRow);
+        }
+        stack.Children.Add(BuildSectionCard(pal, "🔗 启动方式与 Antigravity 自动绑定", runModeStack));
+
+        // 5. System Behavior, Alerts & Privacy
+        var sysStack = new StackPanel { Orientation = WpfOrientation.Vertical };
+        if (_vm.Settings.RunMode == HubRunMode.AlwaysResident)
+        {
+            sysStack.Children.Add(BuildCheckRow(
+                pal,
+                "开机自动启动 Antigravity Hub（登录 Windows 自动常驻托盘）",
+                _vm.Settings.LaunchAtLogin,
+                v =>
+                {
+                    _vm.Settings.LaunchAtLogin = v;
+                    _vm.ShowToast(v ? "已开启开机自动启动" : "已关闭开机自动启动");
+                }));
+        }
+        else
+        {
+            sysStack.Children.Add(new TextBlock
+            {
+                Text = "✓ 当前为捆绑启停模式，已自动关闭开机自启（未打开 Antigravity 时 0 后台进程）",
+                FontSize = 10,
+                Foreground = pal.GreenStatus,
+                TextWrapping = TextWrapping.Wrap,
+                Margin = new Thickness(0, 0, 0, 4)
+            });
+        }
 
         var alertGrid = new Grid { Margin = new Thickness(0, 6, 0, 6) };
         alertGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
@@ -2572,6 +2655,78 @@ public partial class ControlCenterWindow : Window
             FontSize = 14,
             Foreground = selected ? pal.GreenStatus : pal.TextFaint,
             VerticalAlignment = WpfVerticalAlignment.Center
+        };
+        Grid.SetColumn(check, 3);
+        row.Children.Add(check);
+
+        var skyColor = pal.SkyAccent.Color;
+        var bg = selected
+            ? new SolidColorBrush(Color.FromArgb((byte)Math.Round((pal.IsDark ? 0.14 : 0.10) * 255), skyColor.R, skyColor.G, skyColor.B))
+            : pal.InnerSurface;
+        var stroke = selected
+            ? new SolidColorBrush(Color.FromArgb(166, skyColor.R, skyColor.G, skyColor.B))
+            : pal.SubtleBorder;
+
+        var btn = UiChromeHelper.CreateShapeButton(
+            row,
+            pal,
+            bg,
+            new CornerRadius(8),
+            new Thickness(10, 8, 10, 8),
+            onClick,
+            ButtonTone.Neutral,
+            borderBrush: stroke,
+            borderThickness: 1,
+            stretchHorizontal: true);
+        btn.Margin = new Thickness(0, 0, 0, 7);
+        return btn;
+    }
+
+    private static UIElement BuildRunModeOptionCard(HubPalette pal, HubRunMode runMode, bool selected, Action onClick)
+    {
+        var row = new Grid();
+        row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(24) });
+        row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(8) });
+        row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        row.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+
+        var icon = new TextBlock
+        {
+            Text = runMode == HubRunMode.BundledWithAntigravity ? "🔗" : "📌",
+            FontSize = 13,
+            Foreground = selected ? pal.SkyAccent : pal.TextMuted,
+            HorizontalAlignment = WpfHorizontalAlignment.Center,
+            VerticalAlignment = WpfVerticalAlignment.Center
+        };
+        Grid.SetColumn(icon, 0);
+        row.Children.Add(icon);
+
+        var texts = new StackPanel { Orientation = WpfOrientation.Vertical };
+        texts.Children.Add(new TextBlock
+        {
+            Text = runMode.TitleCN(),
+            FontSize = 11,
+            FontWeight = FontWeights.Bold,
+            Foreground = selected ? pal.TextPrimary : pal.TextSecondary
+        });
+        texts.Children.Add(new TextBlock
+        {
+            Text = runMode.SubtitleCN(),
+            FontSize = 9.5,
+            Foreground = pal.TextMuted,
+            TextWrapping = TextWrapping.Wrap,
+            Margin = new Thickness(0, 2, 0, 0)
+        });
+        Grid.SetColumn(texts, 2);
+        row.Children.Add(texts);
+
+        var check = new TextBlock
+        {
+            Text = selected ? "●" : "○",
+            FontSize = 14,
+            Foreground = selected ? pal.GreenStatus : pal.TextFaint,
+            VerticalAlignment = WpfVerticalAlignment.Center,
+            Margin = new Thickness(6, 0, 0, 0)
         };
         Grid.SetColumn(check, 3);
         row.Children.Add(check);

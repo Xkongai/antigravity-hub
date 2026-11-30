@@ -16,6 +16,8 @@ public partial class App : System.Windows.Application
 {
     private Mutex? _singleInstanceMutex;
     private bool _ownsSingleInstanceMutex;
+    private bool _launchedViaAntigravityBridge;
+    private BundledAutoExitEvaluator? _autoExitEvaluator;
     private Forms.NotifyIcon? _trayIcon;
     private Icon? _trayBitmapIcon;
     private HubViewModel? _vm;
@@ -28,6 +30,8 @@ public partial class App : System.Windows.Application
     private Forms.ToolStripMenuItem? _modeHiddenItem;
     private Forms.ToolStripMenuItem? _bannerSolidItem;
     private Forms.ToolStripMenuItem? _bannerGradientItem;
+    private Forms.ToolStripMenuItem? _runModeBundledItem;
+    private Forms.ToolStripMenuItem? _runModeResidentItem;
     private Forms.ToolStripMenuItem? _policyFollowItem;
     private Forms.ToolStripMenuItem? _policyTopItem;
     private Forms.ToolStripMenuItem? _themeSystemItem;
@@ -36,6 +40,58 @@ public partial class App : System.Windows.Application
 
     protected override void OnStartup(StartupEventArgs e)
     {
+        var launchBridgeIdx = Array.FindIndex(e.Args, a => string.Equals(a, "--launch-antigravity", StringComparison.OrdinalIgnoreCase));
+        if (launchBridgeIdx >= 0)
+        {
+            var forwarded = e.Args.Skip(launchBridgeIdx + 1).ToArray();
+            new AntigravityBindingManager().LaunchOfficialAntigravityDirect(forwarded);
+            _launchedViaAntigravityBridge = true;
+        }
+        else if (e.Args.Any(a => string.Equals(a, "--launched-from-sandbox", StringComparison.OrdinalIgnoreCase)))
+        {
+            _launchedViaAntigravityBridge = true;
+        }
+
+        if (e.Args.Any(a => string.Equals(a, "--install-bind", StringComparison.OrdinalIgnoreCase)))
+        {
+            AttachStdoutIfNeeded();
+            var mgr = new AntigravityBindingManager();
+            var (instOk, instMsg) = mgr.EnsureInstalledInCanonicalDir();
+            var (bindOk, count, bindMsg) = mgr.BindShortcuts();
+            SettingsStore.Shared.RunMode = HubRunMode.BundledWithAntigravity;
+            StartupManager.SetEnabled(false);
+            SettingsStore.Shared.HasCompletedFirstRunAutoBind = true;
+            Console.WriteLine($"InstallDir: {(instOk ? "OK" : "FAIL")} ({instMsg})");
+            Console.WriteLine($"Binding: {(bindOk ? "OK" : "WARN")} (count={count}, {bindMsg})");
+            Environment.Exit(instOk ? 0 : 1);
+            return;
+        }
+
+        if (e.Args.Any(a => string.Equals(a, "--unbind", StringComparison.OrdinalIgnoreCase)))
+        {
+            AttachStdoutIfNeeded();
+            var mgr = new AntigravityBindingManager();
+            var (_, count, msg) = mgr.UnbindAndRestoreShortcuts();
+            SettingsStore.Shared.RunMode = HubRunMode.AlwaysResident;
+            Console.WriteLine($"Unbound: count={count}, {msg}");
+            Environment.Exit(0);
+            return;
+        }
+
+        if (e.Args.Any(a => string.Equals(a, "--uninstall", StringComparison.OrdinalIgnoreCase)))
+        {
+            var silent = e.Args.Any(a => string.Equals(a, "--silent", StringComparison.OrdinalIgnoreCase));
+            AttachStdoutIfNeeded();
+            var msg = new AntigravityBindingManager().PerformFullUninstall();
+            Console.WriteLine(msg);
+            if (!silent)
+            {
+                System.Windows.MessageBox.Show(msg, "Antigravity Hub 卸载完成", MessageBoxButton.OK, MessageBoxImage.Information);
+            }
+            Environment.Exit(0);
+            return;
+        }
+
         if (e.Args.Any(a => string.Equals(a, "--cli-report", StringComparison.OrdinalIgnoreCase)))
         {
             AttachStdoutIfNeeded();
@@ -73,14 +129,16 @@ public partial class App : System.Windows.Application
         _ownsSingleInstanceMutex = createdNew;
         if (!createdNew)
         {
-            Shutdown(0);
+            Environment.Exit(0);
             return;
         }
 
         base.OnStartup(e);
 
         _vm = new HubViewModel();
+        _autoExitEvaluator = new BundledAutoExitEvaluator(DateTimeOffset.UtcNow, _launchedViaAntigravityBridge);
         _controlCenterWindow = new ControlCenterWindow(_vm, onQuit: () => Shutdown(0));
+        _controlCenterWindow.IsVisibleChanged += (_, _) => EvaluateBundledAutoExit();
         _hudWindow = new FloatingHudWindow(
             _vm,
             onOpenControlCenter: ToggleOrShowControlCenter,
@@ -93,15 +151,51 @@ public partial class App : System.Windows.Application
             });
 
         _vm.OnHudLayoutNeedUpdate += () => _hudWindow?.RefreshVisualsAndLayout();
-        _vm.OnTrayNeedUpdate += UpdateTrayStatusAndMenus;
+        _vm.OnTrayNeedUpdate += () =>
+        {
+            UpdateTrayStatusAndMenus();
+            EvaluateBundledAutoExit();
+        };
         _vm.OnOpenControlCenterRequested += ToggleOrShowControlCenter;
 
         SetupSystemTray();
         SystemEvents.UserPreferenceChanged += OnSystemPreferenceChanged;
 
+        if (!_launchedViaAntigravityBridge && !SettingsStore.Shared.HasCompletedFirstRunAutoBind)
+        {
+            var mgr = new AntigravityBindingManager();
+            mgr.EnsureInstalledInCanonicalDir();
+            var boundOk = false;
+            if (SettingsStore.Shared.RunMode == HubRunMode.BundledWithAntigravity)
+            {
+                (boundOk, _, _) = mgr.BindShortcuts();
+                StartupManager.SetEnabled(false);
+            }
+            SettingsStore.Shared.HasCompletedFirstRunAutoBind = true;
+            _vm.RefreshBindingStatus();
+            if (boundOk)
+            {
+                _controlCenterWindow.ShowAndPositionSafely();
+                _vm.ShowToast("已自动绑定到 Antigravity！以后点开 Antigravity 自动随启随关");
+            }
+        }
+
         _vm.StartMonitoring();
         _hudWindow.RefreshVisualsAndLayout();
         UpdateTrayStatusAndMenus();
+    }
+
+    private void EvaluateBundledAutoExit()
+    {
+        if (_vm == null || _autoExitEvaluator == null) return;
+        if (_autoExitEvaluator.ShouldExitNow(
+            DateTimeOffset.UtcNow,
+            _vm.Settings.RunMode,
+            _vm.RunningInstances.Count,
+            _controlCenterWindow?.IsVisible == true))
+        {
+            Shutdown(0);
+        }
     }
 
     private static void AttachStdoutIfNeeded()
@@ -158,6 +252,12 @@ public partial class App : System.Windows.Application
         _themeLightItem = new Forms.ToolStripMenuItem("浅色模式", null, (_, _) => SwitchAppearance(AppAppearanceMode.Light));
         themeMenu.DropDownItems.AddRange([_themeSystemItem, _themeDarkItem, _themeLightItem]);
         menu.Items.Add(themeMenu);
+
+        var runModeMenu = new Forms.ToolStripMenuItem("运行与启动方式");
+        _runModeBundledItem = new Forms.ToolStripMenuItem("随 Antigravity 一起启停（推荐）", null, (_, _) => _vm?.SetRunMode(HubRunMode.BundledWithAntigravity));
+        _runModeResidentItem = new Forms.ToolStripMenuItem("独立托盘常驻（类似 Mac）", null, (_, _) => _vm?.SetRunMode(HubRunMode.AlwaysResident));
+        runModeMenu.DropDownItems.AddRange([_runModeBundledItem, _runModeResidentItem]);
+        menu.Items.Add(runModeMenu);
 
         menu.Items.Add(new Forms.ToolStripSeparator());
         menu.Items.Add("刷新官方额度", null, (_, _) => _ = _vm?.RefreshLocalStateAsync(forceRescanInstances: true, triggerQuotaFetch: true));
@@ -251,6 +351,9 @@ public partial class App : System.Windows.Application
         if (_themeSystemItem != null) _themeSystemItem.Checked = _vm.Settings.AppearanceMode == AppAppearanceMode.System;
         if (_themeDarkItem != null) _themeDarkItem.Checked = _vm.Settings.AppearanceMode == AppAppearanceMode.Dark;
         if (_themeLightItem != null) _themeLightItem.Checked = _vm.Settings.AppearanceMode == AppAppearanceMode.Light;
+
+        if (_runModeBundledItem != null) _runModeBundledItem.Checked = _vm.Settings.RunMode == HubRunMode.BundledWithAntigravity;
+        if (_runModeResidentItem != null) _runModeResidentItem.Checked = _vm.Settings.RunMode == HubRunMode.AlwaysResident;
     }
 
     private void ToggleOrShowControlCenter()
@@ -422,6 +525,67 @@ public partial class App : System.Windows.Application
         cc?.ForceClose();
         hud?.Close();
         alert?.Close();
+
+        // 11. AntigravityBindingManager isolated temp .lnk Bind -> Unbind round-trip
+        var tempBindDir = Path.Combine(Path.GetTempPath(), $"ahub_bind_test_{Guid.NewGuid():N}");
+        try
+        {
+            Directory.CreateDirectory(tempBindDir);
+            var dummyOfficial = Path.Combine(tempBindDir, "Antigravity.exe");
+            var dummyHub = Path.Combine(tempBindDir, "AntigravityHub.exe");
+            File.WriteAllBytes(dummyOfficial, [1, 2, 3]);
+            File.WriteAllBytes(dummyHub, [4, 5, 6]);
+            var tempLnk = Path.Combine(tempBindDir, "Antigravity.lnk");
+
+            var createdLnk = AntigravityBindingManager.TryWriteShortcut(tempLnk, new ShortcutBackupEntry
+            {
+                TargetPath = dummyOfficial,
+                Arguments = "--reuse-window",
+                WorkingDirectory = tempBindDir,
+                IconLocation = $"{dummyOfficial},0",
+                Description = "Antigravity Test Shortcut"
+            });
+
+            var extBackups = new Dictionary<string, ShortcutBackupEntry>(StringComparer.OrdinalIgnoreCase);
+            var bindMgr = new AntigravityBindingManager();
+            var (bindOk, boundCount, _) = bindMgr.BindShortcuts(dummyHub, [tempLnk], dummyOfficial, persistBackupsToSettings: false, extBackups);
+            var boundEntry = AntigravityBindingManager.TryReadShortcut(tempLnk);
+            var boundStatus = bindMgr.GetBindingStatus([tempLnk], dummyOfficial);
+
+            var (unbindOk, restoredCount, _) = bindMgr.UnbindAndRestoreShortcuts([tempLnk], dummyOfficial, persistBackupsToSettings: false, extBackups);
+            var restoredEntry = AntigravityBindingManager.TryReadShortcut(tempLnk);
+            var restoredStatus = bindMgr.GetBindingStatus([tempLnk], dummyOfficial);
+
+            var lnkRoundTripOk = createdLnk
+                && bindOk && boundCount == 1
+                && boundStatus == AntigravityBindingStatus.Bound
+                && boundEntry != null
+                && string.Equals(boundEntry.TargetPath, dummyHub, StringComparison.OrdinalIgnoreCase)
+                && boundEntry.Arguments == "--launch-antigravity --reuse-window"
+                && unbindOk && restoredCount == 1
+                && restoredStatus == AntigravityBindingStatus.NotBound
+                && restoredEntry != null
+                && string.Equals(restoredEntry.TargetPath, dummyOfficial, StringComparison.OrdinalIgnoreCase)
+                && restoredEntry.Arguments == "--reuse-window";
+
+            Assert(lnkRoundTripOk, "AntigravityBindingManager .lnk Bind & Restore round-trip");
+        }
+        finally
+        {
+            try { if (Directory.Exists(tempBindDir)) Directory.Delete(tempBindDir, recursive: true); } catch { }
+        }
+
+        // 12. BundledAutoExitEvaluator state machine verification
+        var t0 = DateTimeOffset.UtcNow;
+        var eval = new BundledAutoExitEvaluator(t0, launchedViaBridge: true, closeGrace: TimeSpan.FromSeconds(8), bridgeStartupGrace: TimeSpan.FromSeconds(30));
+        var e1 = !eval.ShouldExitNow(t0 + TimeSpan.FromSeconds(2), HubRunMode.BundledWithAntigravity, 1, false);
+        var e2 = !eval.ShouldExitNow(t0 + TimeSpan.FromSeconds(10), HubRunMode.BundledWithAntigravity, 0, true); // Control Center visible blocks exit
+        var e3 = !eval.ShouldExitNow(t0 + TimeSpan.FromSeconds(20), HubRunMode.AlwaysResident, 0, false); // Resident blocks exit
+        var e4 = !eval.ShouldExitNow(t0 + TimeSpan.FromSeconds(25), HubRunMode.BundledWithAntigravity, 0, false); // First zero-count marks closedSince=t+25
+        var e5 = !eval.ShouldExitNow(t0 + TimeSpan.FromSeconds(30), HubRunMode.BundledWithAntigravity, 0, false); // 5s < 8s grace
+        var e6 = eval.ShouldExitNow(t0 + TimeSpan.FromSeconds(34), HubRunMode.BundledWithAntigravity, 0, false); // 9s >= 8s grace -> Exit!
+        var e7 = !eval.ShouldExitNow(t0 + TimeSpan.FromSeconds(35), HubRunMode.BundledWithAntigravity, 1, false); // Relaunched -> reset
+        Assert(e1 && e2 && e3 && e4 && e5 && e6 && e7, "BundledAutoExitEvaluator grace window & visibility state machine");
 
         Console.WriteLine($"Self-test finished with {failed} failure(s).");
         return failed == 0 ? 0 : 1;
