@@ -15,6 +15,7 @@ namespace AntigravityHub;
 public partial class App : System.Windows.Application
 {
     private Mutex? _singleInstanceMutex;
+    private bool _ownsSingleInstanceMutex;
     private Forms.NotifyIcon? _trayIcon;
     private Icon? _trayBitmapIcon;
     private HubViewModel? _vm;
@@ -25,6 +26,8 @@ public partial class App : System.Windows.Application
     private Forms.ToolStripMenuItem? _modeIslandItem;
     private Forms.ToolStripMenuItem? _modeSideItem;
     private Forms.ToolStripMenuItem? _modeHiddenItem;
+    private Forms.ToolStripMenuItem? _bannerSolidItem;
+    private Forms.ToolStripMenuItem? _bannerGradientItem;
     private Forms.ToolStripMenuItem? _policyFollowItem;
     private Forms.ToolStripMenuItem? _policyTopItem;
     private Forms.ToolStripMenuItem? _themeSystemItem;
@@ -67,6 +70,7 @@ public partial class App : System.Windows.Application
         }
 
         _singleInstanceMutex = new Mutex(true, @"Local\AntigravityHub_SingleInstance_Mutex", out var createdNew);
+        _ownsSingleInstanceMutex = createdNew;
         if (!createdNew)
         {
             Shutdown(0);
@@ -136,6 +140,12 @@ public partial class App : System.Windows.Application
         modeMenu.DropDownItems.AddRange([_modeIslandItem, _modeSideItem, _modeHiddenItem]);
         menu.Items.Add(modeMenu);
 
+        var bannerStyleMenu = new Forms.ToolStripMenuItem("悬浮横幅背景");
+        _bannerSolidItem = new Forms.ToolStripMenuItem("纯色背景（推荐）", null, (_, _) => SwitchBannerStyle(HudBannerStyle.Solid));
+        _bannerGradientItem = new Forms.ToolStripMenuItem("流光渐变", null, (_, _) => SwitchBannerStyle(HudBannerStyle.Gradient));
+        bannerStyleMenu.DropDownItems.AddRange([_bannerSolidItem, _bannerGradientItem]);
+        menu.Items.Add(bannerStyleMenu);
+
         var policyMenu = new Forms.ToolStripMenuItem("悬浮显示策略");
         _policyFollowItem = new Forms.ToolStripMenuItem("跟随 Antigravity 窗口", null, (_, _) => SwitchPolicy(HudVisibilityPolicy.FollowAntigravity));
         _policyTopItem = new Forms.ToolStripMenuItem("全局始终置顶", null, (_, _) => SwitchPolicy(HudVisibilityPolicy.AlwaysOnTop));
@@ -185,6 +195,13 @@ public partial class App : System.Windows.Application
         _vm.NotifyHudSettingsChanged();
     }
 
+    private void SwitchBannerStyle(HudBannerStyle style)
+    {
+        if (_vm == null) return;
+        _vm.Settings.HudBannerStyle = style;
+        _vm.NotifyHudSettingsChanged();
+    }
+
     private void SwitchPolicy(HudVisibilityPolicy policy)
     {
         if (_vm == null) return;
@@ -224,6 +241,9 @@ public partial class App : System.Windows.Application
         if (_modeIslandItem != null) _modeIslandItem.Checked = _vm.Settings.HudMode == HudMode.DynamicIsland;
         if (_modeSideItem != null) _modeSideItem.Checked = _vm.Settings.HudMode == HudMode.SideRail;
         if (_modeHiddenItem != null) _modeHiddenItem.Checked = _vm.Settings.HudMode == HudMode.Hidden;
+
+        if (_bannerSolidItem != null) _bannerSolidItem.Checked = _vm.Settings.HudBannerStyle == HudBannerStyle.Solid;
+        if (_bannerGradientItem != null) _bannerGradientItem.Checked = _vm.Settings.HudBannerStyle == HudBannerStyle.Gradient;
 
         if (_policyFollowItem != null) _policyFollowItem.Checked = _vm.Settings.HudVisibilityPolicy == HudVisibilityPolicy.FollowAntigravity;
         if (_policyTopItem != null) _policyTopItem.Checked = _vm.Settings.HudVisibilityPolicy == HudVisibilityPolicy.AlwaysOnTop;
@@ -312,11 +332,93 @@ public partial class App : System.Windows.Application
         }
 
         // 5. Window instantiation & ControlCenter UI build
+        var prevBannerStyle = vm.Settings.HudBannerStyle;
+        var prevHudMode = vm.Settings.HudMode;
         var cc = new ControlCenterWindow(vm, () => { });
         var hud = new FloatingHudWindow(vm, () => { }, () => { }, _ => { });
         var alert = new AlertBannerWindow();
         alert.Configure("Test", "Body", false);
         Assert(cc != null && hud != null && alert != null, "WPF Windows (ControlCenter / FloatingHUD / AlertBanner) instantiate cleanly");
+
+        // 6. Opaque Top Banner brushes (zero bleed-through in both Solid & Gradient Light/Dark)
+        var lightPal = new HubPalette(false);
+        var darkPal = new HubPalette(true);
+        var accent = HubPalette.FromHex("#F59E0B");
+        var solidLight = FloatingHudWindow.BuildTopBannerBackgroundBrush(lightPal, accent, HudBannerStyle.Solid) as System.Windows.Media.SolidColorBrush;
+        var solidDark = FloatingHudWindow.BuildTopBannerBackgroundBrush(darkPal, accent, HudBannerStyle.Solid) as System.Windows.Media.SolidColorBrush;
+        var gradLight = FloatingHudWindow.BuildTopBannerBackgroundBrush(lightPal, accent, HudBannerStyle.Gradient) as System.Windows.Media.LinearGradientBrush;
+        var gradDark = FloatingHudWindow.BuildTopBannerBackgroundBrush(darkPal, accent, HudBannerStyle.Gradient) as System.Windows.Media.LinearGradientBrush;
+        var opaqueOk = lightPal.HudSurface.Color.A == 255
+            && darkPal.HudSurface.Color.A == 255
+            && lightPal.HudExpandedSurface.Color.A == 255
+            && darkPal.HudExpandedSurface.Color.A == 255
+            && solidLight?.Color.A == 255
+            && solidDark?.Color.A == 255
+            && gradLight != null && gradLight.GradientStops.All(s => s.Color.A == 255)
+            && gradDark != null && gradDark.GradientStops.All(s => s.Color.A == 255);
+        Assert(opaqueOk, "Top Banner & Expanded HUD surfaces are 100% opaque (A==255) in Solid and Gradient modes");
+
+        // 7. Global Modern Control Styles loaded cleanly
+        var flatStyle = UiChromeHelper.TryFindStyle("FlatButtonStyle");
+        var switchStyle = UiChromeHelper.TryFindStyle("ModernSwitchStyle");
+        var scrollStyle = UiChromeHelper.TryFindStyle("SlimScrollViewerStyle");
+        var cbDarkStyle = UiChromeHelper.TryFindStyle("ModernComboBoxDarkStyle");
+        var cbLightStyle = UiChromeHelper.TryFindStyle("ModernComboBoxLightStyle");
+        Assert(flatStyle != null && switchStyle != null && scrollStyle != null && cbDarkStyle != null && cbLightStyle != null,
+            "Custom WPF styles (FlatButton / ModernSwitch / SlimScrollViewer / ModernComboBox Dark+Light) loaded");
+
+        // 8. ControlCenter Tab 1 zero-flicker & toast isolation
+        if (cc != null)
+        {
+            cc.SelectedTabIndex = 1;
+            cc.RefreshUI(ignoreVisibility: true);
+            var tabBefore = cc.TabRebuildCount;
+            var headerBefore = cc.HeaderRebuildCount;
+            var toastBefore = cc.ToastUpdateCount;
+
+            for (var i = 0; i < 5; i++)
+                cc.RefreshUI(ignoreVisibility: true);
+            vm.RunningInstances[0].MemoryMB += 64;
+            cc.RefreshUI(ignoreVisibility: true);
+            vm.ShowToast("自检轻提示");
+
+            var tab1Stable = cc.TabRebuildCount == tabBefore
+                && cc.HeaderRebuildCount == headerBefore
+                && cc.ToastUpdateCount > toastBefore;
+            Assert(tab1Stable, $"ControlCenter Tab 1 zero-flicker & Toast isolation (tabRebuildsDelta={cc.TabRebuildCount - tabBefore}, toastUpdatesDelta={cc.ToastUpdateCount - toastBefore})");
+
+            // 9. ControlCenter Tab 0 in-place RAM update without rebuilding visual tree
+            cc.SelectedTabIndex = 0;
+            cc.RefreshUI(ignoreVisibility: true);
+            var tab0Before = cc.TabRebuildCount;
+            vm.RunningInstances[0].MemoryMB = 2648;
+            cc.RefreshUI(ignoreVisibility: true);
+            var ramText = cc.GetDisplayedRamTextForTest(vm.RunningInstances[0].Id);
+            Assert(cc.TabRebuildCount == tab0Before && (ramText?.Contains("2648 MB") ?? false),
+                $"ControlCenter Tab 0 in-place RAM update without rebuild (tabRebuildsDelta={cc.TabRebuildCount - tab0Before}, text='{ramText}')");
+        }
+
+        // 10. FloatingHudWindow zero-flicker signature caching
+        if (hud != null)
+        {
+            vm.Settings.HudMode = HudMode.DynamicIsland;
+            vm.Settings.HudBannerStyle = HudBannerStyle.Solid;
+            hud.RenderHudIfDirty();
+            var hudBefore = hud.HudRenderCount;
+            for (var i = 0; i < 5; i++)
+                hud.RenderHudIfDirty();
+            var hudStableCount = hud.HudRenderCount - hudBefore;
+
+            vm.Settings.HudBannerStyle = HudBannerStyle.Gradient;
+            hud.RenderHudIfDirty();
+            var hudToggleDelta = hud.HudRenderCount - hudBefore;
+
+            Assert(hudStableCount == 0 && hudToggleDelta == 1,
+                $"FloatingHudWindow signature cache zero-flicker (steadyDelta={hudStableCount}, toggleDelta={hudToggleDelta})");
+        }
+
+        vm.Settings.HudBannerStyle = prevBannerStyle;
+        vm.Settings.HudMode = prevHudMode;
         cc?.ForceClose();
         hud?.Close();
         alert?.Close();
@@ -442,15 +544,22 @@ public partial class App : System.Windows.Application
         var cc = new ControlCenterWindow(vm, () => { });
         cc.RenderPreviewToPng(Path.Combine(outDir, "preview-control-center-dark.png"), isDark: true, tabIndex: 0);
         cc.RenderPreviewToPng(Path.Combine(outDir, "preview-control-center-light.png"), isDark: false, tabIndex: 0);
+        cc.RenderPreviewToPng(Path.Combine(outDir, "preview-settings-dark.png"), isDark: true, tabIndex: 1);
         cc.RenderPreviewToPng(Path.Combine(outDir, "preview-settings-light.png"), isDark: false, tabIndex: 1);
+        cc.RenderPreviewToPng(Path.Combine(outDir, "preview-modules-dark.png"), isDark: true, tabIndex: 2);
         cc.RenderPreviewToPng(Path.Combine(outDir, "preview-modules-light.png"), isDark: false, tabIndex: 2);
 
         var hud = new FloatingHudWindow(vm, () => { }, () => { }, _ => { });
-        hud.RenderPreviewToPng(Path.Combine(outDir, "preview-top-banner-light.png"), isDark: false, HudMode.DynamicIsland, expanded: false);
-        hud.RenderPreviewToPng(Path.Combine(outDir, "preview-top-banner-expanded-dark.png"), isDark: true, HudMode.DynamicIsland, expanded: true);
+        hud.RenderPreviewToPng(Path.Combine(outDir, "preview-top-banner-solid-light.png"), isDark: false, HudMode.DynamicIsland, expanded: false, HudBannerStyle.Solid);
+        hud.RenderPreviewToPng(Path.Combine(outDir, "preview-top-banner-solid-dark.png"), isDark: true, HudMode.DynamicIsland, expanded: false, HudBannerStyle.Solid);
+        hud.RenderPreviewToPng(Path.Combine(outDir, "preview-top-banner-gradient-light.png"), isDark: false, HudMode.DynamicIsland, expanded: false, HudBannerStyle.Gradient);
+        hud.RenderPreviewToPng(Path.Combine(outDir, "preview-top-banner-gradient-dark.png"), isDark: true, HudMode.DynamicIsland, expanded: false, HudBannerStyle.Gradient);
+        hud.RenderPreviewToPng(Path.Combine(outDir, "preview-top-banner-expanded-dark.png"), isDark: true, HudMode.DynamicIsland, expanded: true, HudBannerStyle.Solid);
         hud.RenderPreviewToPng(Path.Combine(outDir, "preview-side-panel-light.png"), isDark: false, HudMode.SideRail, expanded: false);
 
         ReportCardExporter.ExportReportCard(vm, Path.Combine(outDir, "preview-report-card.png"), copyToClipboard: false);
+        cc.ForceClose();
+        hud.Close();
         Console.WriteLine($"Rendered Windows preview assets to: {outDir}");
     }
 
@@ -508,7 +617,10 @@ public partial class App : System.Windows.Application
             _trayIcon.Dispose();
         }
         _trayBitmapIcon?.Dispose();
-        _singleInstanceMutex?.ReleaseMutex();
+        if (_ownsSingleInstanceMutex)
+        {
+            try { _singleInstanceMutex?.ReleaseMutex(); } catch { }
+        }
         _singleInstanceMutex?.Dispose();
         base.OnExit(e);
     }

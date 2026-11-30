@@ -1,6 +1,7 @@
 using System.ComponentModel;
 using System.Globalization;
 using System.IO;
+using System.Text;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Controls.Primitives;
@@ -9,6 +10,7 @@ using System.Windows.Media;
 using System.Windows.Media.Effects;
 using System.Windows.Media.Imaging;
 using System.Windows.Shapes;
+using System.Windows.Threading;
 using AntigravityHub.Models;
 using AntigravityHub.Services;
 using AntigravityHub.ViewModels;
@@ -40,12 +42,26 @@ public partial class ControlCenterWindow : Window
     private readonly Action _onQuit;
 
     private int _selectedTab;
+    private int _lastRenderedTabIndex = -1;
     private bool _showOfflineDrawer;
     private string _newInstanceName = string.Empty;
     private bool _newInstanceCreateShortcuts = true;
     private AntigravityInstanceState? _pendingUninstallInstance;
-    private ScrollViewer? _activeScrollViewer;
-    private double _savedScrollOffset;
+
+    private readonly Dictionary<string, TextBlock> _ramMetaTextBlocks = new(StringComparer.OrdinalIgnoreCase);
+
+    private string? _lastThemeKey;
+    private string? _lastHeaderKey;
+    private string? _lastTabsKey;
+    private string? _lastFooterKey;
+    private string? _lastTabBodyKey;
+    private string? _lastToastKey;
+    private string? _lastModalKey;
+
+    private bool _hasRenderedOnce;
+    private bool _refreshQueued;
+    private bool _dirtyWhileHidden;
+    private bool _pendingDeferredTabRefresh;
 
     private bool _isDragging;
     private Win32Interop.POINT _dragStartCursorPx;
@@ -53,18 +69,30 @@ public partial class ControlCenterWindow : Window
     private double _dragStartTop;
     private (double sx, double sy) _dragScale = (1.0, 1.0);
 
+    public int ShellThemeApplyCount { get; private set; }
+    public int HeaderRebuildCount { get; private set; }
+    public int TabRebuildCount { get; private set; }
+    public int FooterRebuildCount { get; private set; }
+    public int ToastUpdateCount { get; private set; }
+
     public ControlCenterWindow(HubViewModel vm, Action onQuit)
     {
         InitializeComponent();
         _vm = vm;
         _onQuit = onQuit;
 
-        _vm.OnControlCenterDataChanged += RefreshUI;
+        AttachHeaderDrag(HeaderHost);
+
+        _vm.OnControlCenterDataChanged += ScheduleRefresh;
         _vm.PropertyChanged += OnVmPropertyChanged;
         _vm.Settings.PropertyChanged += OnSettingsPropertyChanged;
 
         PreviewKeyDown += OnWindowKeyDown;
         Closing += OnWindowClosing;
+        IsVisibleChanged += (_, _) =>
+        {
+            if (IsVisible && _dirtyWhileHidden) RefreshUI();
+        };
     }
 
     private bool _allowClose;
@@ -77,6 +105,14 @@ public partial class ControlCenterWindow : Window
             e.Cancel = true;
             Hide();
         }
+    }
+
+    protected override void OnClosed(EventArgs e)
+    {
+        _vm.OnControlCenterDataChanged -= ScheduleRefresh;
+        _vm.PropertyChanged -= OnVmPropertyChanged;
+        _vm.Settings.PropertyChanged -= OnSettingsPropertyChanged;
+        base.OnClosed(e);
     }
 
     public void ForceClose()
@@ -104,19 +140,40 @@ public partial class ControlCenterWindow : Window
 
     private void OnVmPropertyChanged(object? sender, PropertyChangedEventArgs e)
     {
-        if (e.PropertyName is nameof(HubViewModel.ToastMessage)
-            or nameof(HubViewModel.IsFetchingOfficialQuotas)
+        if (e.PropertyName == nameof(HubViewModel.ToastMessage))
+        {
+            UpdateToastOverlay();
+            return;
+        }
+
+        if (e.PropertyName is nameof(HubViewModel.IsFetchingOfficialQuotas)
             or nameof(HubViewModel.IsCreatingInstance)
             or nameof(HubViewModel.RouterStatus)
             or nameof(HubViewModel.RecentConversations)
             or nameof(HubViewModel.SelectedHandoverConversationId)
             or nameof(HubViewModel.LastHandoverFilePath))
         {
-            RefreshUI();
+            ScheduleRefresh();
         }
     }
 
-    private void OnSettingsPropertyChanged(object? sender, PropertyChangedEventArgs e) => RefreshUI();
+    private void OnSettingsPropertyChanged(object? sender, PropertyChangedEventArgs e) => ScheduleRefresh();
+
+    public void ScheduleRefresh()
+    {
+        if (!Dispatcher.CheckAccess())
+        {
+            Dispatcher.BeginInvoke(ScheduleRefresh);
+            return;
+        }
+        if (_refreshQueued) return;
+        _refreshQueued = true;
+        Dispatcher.BeginInvoke(() =>
+        {
+            _refreshQueued = false;
+            RefreshUI();
+        }, DispatcherPriority.DataBind);
+    }
 
     public void ShowAndPositionSafely()
     {
@@ -124,7 +181,7 @@ public partial class ControlCenterWindow : Window
         _ = _vm.RefreshRecentConversationsAsync();
         PositionSafely();
         Topmost = _vm.Settings.ControlCenterPinned;
-        RefreshUI();
+        RefreshUI(ignoreVisibility: true);
         Show();
         Activate();
     }
@@ -157,40 +214,335 @@ public partial class ControlCenterWindow : Window
         Top = Math.Clamp(desiredTop, minTop, maxTop);
     }
 
-    public void RefreshUI()
+    public int SelectedTabIndex
+    {
+        get => _selectedTab;
+        set
+        {
+            if (_selectedTab != value)
+            {
+                _selectedTab = value;
+                MainScrollViewer.ScrollToVerticalOffset(0);
+                RefreshUI(ignoreVisibility: true);
+            }
+        }
+    }
+
+    public string? GetDisplayedRamTextForTest(string instanceId) =>
+        _ramMetaTextBlocks.TryGetValue(instanceId, out var tb) ? tb.Text : null;
+
+    public void RefreshUI() => RefreshUI(ignoreVisibility: false);
+
+    public void RefreshUI(bool ignoreVisibility)
     {
         if (!Dispatcher.CheckAccess())
         {
-            Dispatcher.BeginInvoke(RefreshUI);
+            Dispatcher.BeginInvoke(() => RefreshUI(ignoreVisibility));
             return;
         }
 
-        if (_activeScrollViewer != null)
+        if (!ignoreVisibility && !IsVisible)
         {
-            _savedScrollOffset = _activeScrollViewer.VerticalOffset;
+            _dirtyWhileHidden = true;
+            return;
         }
+
+        _dirtyWhileHidden = false;
+        _hasRenderedOnce = true;
 
         var isDark = HubPalette.ResolveIsDark(_vm.Settings.AppearanceMode);
         var pal = new HubPalette(isDark);
+        var themeKey = isDark ? "D" : "L";
 
-        RootHost.Children.Clear();
-        RootHost.Children.Add(BuildControlCenterShell(pal, _selectedTab));
-
-        if (_activeScrollViewer != null && _savedScrollOffset > 0)
+        if (_lastThemeKey != themeKey)
         {
-            var sv = _activeScrollViewer;
-            var offset = _savedScrollOffset;
-            Dispatcher.BeginInvoke(() => sv.ScrollToVerticalOffset(offset), System.Windows.Threading.DispatcherPriority.Loaded);
+            _lastThemeKey = themeKey;
+            OuterCardBorder.BorderBrush = pal.Border;
+            OuterCardBorder.Background = new LinearGradientBrush(
+                pal.WindowGradientStart,
+                pal.WindowGradientEnd,
+                new WpfPoint(0, 0),
+                new WpfPoint(1, 1));
+            OuterShadow.Opacity = pal.IsDark ? 0.50 : 0.20;
+            TopDivider.Background = pal.DividerBrush;
+            BottomDivider.Background = pal.DividerBrush;
+            ShellThemeApplyCount++;
+        }
+
+        var headerKey = $"{themeKey}|{_vm.Settings.ControlCenterPinned}";
+        if (_lastHeaderKey != headerKey)
+        {
+            _lastHeaderKey = headerKey;
+            HeaderHost.Content = BuildHeaderBar(pal);
+            HeaderRebuildCount++;
+        }
+
+        var tabsKey = $"{themeKey}|{_selectedTab}";
+        if (_lastTabsKey != tabsKey)
+        {
+            _lastTabsKey = tabsKey;
+            TabsHost.Content = BuildTabSelector(pal, _selectedTab);
+        }
+
+        var footerKey = $"{themeKey}|{_vm.Settings.HudMode}|{_vm.IsFetchingOfficialQuotas}";
+        if (_lastFooterKey != footerKey)
+        {
+            _lastFooterKey = footerKey;
+            FooterHost.Content = BuildFooterBar(pal);
+            FooterRebuildCount++;
+        }
+
+        UpdateToastOverlay(pal);
+        UpdateModalOverlay(pal);
+
+        var tabKey = BuildTabFingerprint(_selectedTab, isDark);
+        if (_lastTabBodyKey != tabKey)
+        {
+            var isSameTab = _lastRenderedTabIndex == _selectedTab;
+            if (isSameTab && HasActiveTransientInput(TabContentHost))
+            {
+                _pendingDeferredTabRefresh = true;
+            }
+            else
+            {
+                _pendingDeferredTabRefresh = false;
+                _lastTabBodyKey = tabKey;
+                _lastRenderedTabIndex = _selectedTab;
+                _ramMetaTextBlocks.Clear();
+                TabContentHost.Content = _selectedTab switch
+                {
+                    0 => BuildMonitorTab(pal),
+                    1 => BuildSettingsTab(pal),
+                    _ => BuildModulesTab(pal)
+                };
+                TabRebuildCount++;
+            }
+        }
+
+        if (_selectedTab == 0)
+        {
+            UpdateTab0VolatileMetaInPlace();
         }
     }
+
+    private void UpdateToastOverlay(HubPalette? pal = null)
+    {
+        if (!Dispatcher.CheckAccess())
+        {
+            Dispatcher.BeginInvoke(() => UpdateToastOverlay(pal));
+            return;
+        }
+        if (!IsVisible && !_hasRenderedOnce) return;
+
+        var msg = _vm.ToastMessage ?? string.Empty;
+        var isDark = pal?.IsDark ?? HubPalette.ResolveIsDark(_vm.Settings.AppearanceMode);
+        var toastKey = string.IsNullOrEmpty(msg) ? string.Empty : $"{(isDark ? 'D' : 'L')}|{msg}";
+        if (_lastToastKey == toastKey) return;
+        _lastToastKey = toastKey;
+
+        if (string.IsNullOrEmpty(msg))
+        {
+            ToastHost.Content = null;
+            ToastHost.Visibility = Visibility.Collapsed;
+        }
+        else
+        {
+            ToastHost.Content = new Border
+            {
+                Background = HubPalette.Brush("#16A34A", 0.98),
+                CornerRadius = new CornerRadius(999),
+                Padding = new Thickness(14, 7, 14, 7),
+                Effect = new DropShadowEffect { Color = Colors.Black, Opacity = 0.28, BlurRadius = 8, ShadowDepth = 3 },
+                Child = new TextBlock
+                {
+                    Text = msg,
+                    FontSize = 11,
+                    FontWeight = FontWeights.Medium,
+                    Foreground = Brushes.White,
+                    TextWrapping = TextWrapping.Wrap,
+                    MaxWidth = 380
+                }
+            };
+            ToastHost.Visibility = Visibility.Visible;
+        }
+        ToastUpdateCount++;
+    }
+
+    private void UpdateModalOverlay(HubPalette pal)
+    {
+        var modalKey = _pendingUninstallInstance == null
+            ? string.Empty
+            : $"{(pal.IsDark ? 'D' : 'L')}|{_pendingUninstallInstance.Id}|{_pendingUninstallInstance.AppDisplayName}";
+        if (_lastModalKey == modalKey) return;
+        _lastModalKey = modalKey;
+
+        if (_pendingUninstallInstance == null)
+        {
+            ModalHost.Content = null;
+            ModalHost.Visibility = Visibility.Collapsed;
+        }
+        else
+        {
+            ModalHost.Content = BuildUninstallConfirmOverlay(pal, _pendingUninstallInstance);
+            ModalHost.Visibility = Visibility.Visible;
+        }
+    }
+
+    private void UpdateTab0VolatileMetaInPlace()
+    {
+        foreach (var inst in _vm.RunningInstances)
+        {
+            if (_ramMetaTextBlocks.TryGetValue(inst.Id, out var tb))
+            {
+                var nextText = $"{inst.MemoryMB} MB · {Formatters.RelativeMinutes(inst.OfficialQuota.FetchedAt)}";
+                if (!string.Equals(tb.Text, nextText, StringComparison.Ordinal))
+                {
+                    tb.Text = nextText;
+                }
+            }
+        }
+    }
+
+    private void FlushDeferredRefreshIfNeeded()
+    {
+        if (!_pendingDeferredTabRefresh) return;
+        Dispatcher.BeginInvoke(() =>
+        {
+            if (!HasActiveTransientInput(TabContentHost))
+            {
+                _pendingDeferredTabRefresh = false;
+                RefreshUI();
+            }
+        }, DispatcherPriority.Background);
+    }
+
+    private static bool HasActiveTransientInput(DependencyObject? root)
+    {
+        if (root == null) return false;
+        if (root is ComboBox cb && cb.IsDropDownOpen) return true;
+        if (root is TextBox tb && tb.IsKeyboardFocused) return true;
+
+        var count = VisualTreeHelper.GetChildrenCount(root);
+        for (var i = 0; i < count; i++)
+        {
+            if (HasActiveTransientInput(VisualTreeHelper.GetChild(root, i)))
+                return true;
+        }
+        return false;
+    }
+
+    private string BuildTabFingerprint(int tabIndex, bool isDark)
+    {
+        var sb = new StringBuilder(256);
+        sb.Append('T').Append(tabIndex).Append('|').Append(isDark ? 'D' : 'L');
+
+        switch (tabIndex)
+        {
+            case 0:
+                sb.Append('|').Append(_showOfflineDrawer ? '1' : '0')
+                  .Append('|').Append(_vm.Settings.EnableMultiAccountEnhancements ? '1' : '0')
+                  .Append('|').Append(_vm.Settings.MaskEmailForPrivacy ? '1' : '0')
+                  .Append('|').Append(_vm.RecommendedInstanceId ?? string.Empty)
+                  .Append('|').Append(Formatters.CompactTokens(_vm.TotalTodayTokens))
+                  .Append('|').Append(Formatters.CompactTokens(_vm.TotalTodayOutput))
+                  .Append('|').Append(_vm.TotalTodayCacheHitPercent is double th ? (int)Math.Round(th) : -1)
+                  .Append('|').Append(Formatters.CompactTokens(_vm.TotalMonthTokens))
+                  .Append('|').Append(Formatters.CompactTokens(_vm.TotalMonthOutput))
+                  .Append('|').Append(_vm.TotalMonthCacheHitPercent is double mh ? (int)Math.Round(mh) : -1);
+
+                foreach (var d in _vm.AggregatedDaily7d)
+                {
+                    sb.Append(';').Append(d.Id).Append(',').Append(d.Label).Append(',').Append(d.IsToday ? '1' : '0')
+                      .Append(',').Append(Formatters.CompactTokens(d.TotalTokens))
+                      .Append(',').Append(Formatters.CompactTokens(d.OutputTokens));
+                }
+
+                var running = _vm.RunningInstances;
+                sb.Append("|R=").Append(running.Count);
+                foreach (var inst in running)
+                {
+                    var q = inst.OfficialQuota;
+                    var share = inst.Metrics.TodayModelShare.HasData ? inst.Metrics.TodayModelShare : inst.Metrics.MonthModelShare;
+                    var cacheHit = inst.Metrics.TodayCacheHitPercent ?? inst.Metrics.MonthCacheHitPercent;
+                    sb.Append('#').Append(inst.Id).Append('|').Append(inst.AppDisplayName)
+                      .Append('|').Append(inst.AccentHex)
+                      .Append('|').Append(inst.IsFrontmostAntigravity ? '1' : '0')
+                      .Append('|').Append(inst.DisplayEmail(_vm.Settings.MaskEmailForPrivacy) ?? string.Empty)
+                      .Append('|').Append(inst.Metrics.ActivityBadgeText)
+                      .Append('|').Append(inst.Metrics.IsRecentlyGenerating ? '1' : '0')
+                      .Append('|').Append((int)q.Status)
+                      .Append('|').Append(q.StatusMessage ?? string.Empty)
+                      .Append('|').Append(q.PlanDisplayName ?? string.Empty)
+                      .Append('|').Append(FormatBucketFp(q.Gemini5h))
+                      .Append('|').Append(FormatBucketFp(q.GeminiWeekly))
+                      .Append('|').Append(FormatBucketFp(q.ClaudeGpt5h))
+                      .Append('|').Append(FormatBucketFp(q.ClaudeGptWeekly))
+                      .Append('|').Append(inst.Metrics.TodayModelShare.HasData ? 'T' : 'M')
+                      .Append('|').Append((int)Math.Round(share.GeminiRatio * 100.0))
+                      .Append(',').Append((int)Math.Round(share.ClaudeRatio * 100.0))
+                      .Append('|').Append(cacheHit is double ch ? ch.ToString("F1", CultureInfo.InvariantCulture) : "N")
+                      .Append('|').Append(Formatters.CompactTokens(inst.Metrics.TodayTotalIO))
+                      .Append('|').Append(Formatters.CompactTokens(inst.Metrics.TodayOutput))
+                      .Append('|').Append(Formatters.CompactTokens(inst.Metrics.MonthTotalIO))
+                      .Append('|').Append(Formatters.CompactTokens(inst.Metrics.MonthOutput))
+                      .Append('|').Append(Formatters.CompactTokens(inst.Metrics.AllTimeTotalIO))
+                      .Append('|').Append(inst.Metrics.AllTimeTurns);
+                }
+
+                var offline = _vm.OfflineInstances;
+                sb.Append("|O=").Append(offline.Count);
+                foreach (var inst in offline)
+                {
+                    sb.Append('#').Append(inst.Id).Append('|').Append(inst.AppDisplayName)
+                      .Append('|').Append(Formatters.CompactTokens(inst.Metrics.MonthTotalIO));
+                }
+                break;
+
+            case 1:
+                sb.Append('|').Append((int)_vm.Settings.AppearanceMode)
+                  .Append('|').Append((int)_vm.Settings.HudMode)
+                  .Append('|').Append((int)_vm.Settings.HudBannerStyle)
+                  .Append('|').Append((int)_vm.Settings.IslandAnchor)
+                  .Append('|').Append((int)_vm.Settings.SideRailEdge)
+                  .Append('|').Append(_vm.Settings.ShowTrayTooltipQuota ? '1' : '0')
+                  .Append('|').Append((int)_vm.Settings.HudVisibilityPolicy)
+                  .Append('|').Append(_vm.Settings.LaunchAtLogin ? '1' : '0')
+                  .Append('|').Append(_vm.Settings.EnableLowQuotaAlerts ? '1' : '0')
+                  .Append('|').Append(_vm.Settings.MaskEmailForPrivacy ? '1' : '0');
+                break;
+
+            default:
+                sb.Append('|').Append(_vm.IsCreatingInstance ? '1' : '0')
+                  .Append('|').Append(_newInstanceCreateShortcuts ? '1' : '0')
+                  .Append('|').Append(_vm.Settings.EnableMultiAccountEnhancements ? '1' : '0')
+                  .Append('|').Append((int)_vm.RouterStatus)
+                  .Append('|').Append(_vm.SelectedHandoverConversationId)
+                  .Append('|').Append(_vm.LastHandoverFilePath ?? string.Empty);
+
+                foreach (var conv in _vm.RecentConversations)
+                {
+                    sb.Append(';').Append(conv.Id).Append('=').Append(conv.DisplayLabel);
+                }
+                foreach (var inst in _vm.Instances)
+                {
+                    sb.Append('#').Append(inst.Id).Append('|').Append(inst.AppDisplayName)
+                      .Append('|').Append(inst.AccentHex)
+                      .Append('|').Append(_vm.CountSkills(inst.HomePath))
+                      .Append('|').Append(_vm.CountMcpServers(inst.HomePath));
+                }
+                break;
+        }
+
+        return sb.ToString();
+    }
+
+    private static string FormatBucketFp(QuotaBucket? b) =>
+        b == null ? "null" : $"{Formatters.QuotaPercentPrecise(b.RemainingPercent)}@{b.ResetText}";
 
     public void RenderPreviewToPng(string outPath, bool isDark, int tabIndex)
     {
         var pal = new HubPalette(isDark);
-        var prevSelected = _selectedTab;
-        _selectedTab = tabIndex;
-        var shell = BuildControlCenterShell(pal, tabIndex);
-        _selectedTab = prevSelected;
+        var shell = BuildStandaloneShellForPreview(pal, tabIndex);
 
         var wrapper = new Border
         {
@@ -218,6 +570,77 @@ public partial class ControlCenterWindow : Window
         encoder.Frames.Add(BitmapFrame.Create(rtb));
         using var fs = new FileStream(outPath, FileMode.Create, FileAccess.Write);
         encoder.Save(fs);
+    }
+
+    private FrameworkElement BuildStandaloneShellForPreview(HubPalette pal, int tabIndex)
+    {
+        var mainLayout = new Grid();
+        mainLayout.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+        mainLayout.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+        mainLayout.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+        mainLayout.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1, GridUnitType.Star) });
+        mainLayout.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+        mainLayout.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+
+        var header = BuildHeaderBar(pal);
+        Grid.SetRow(header, 0);
+        mainLayout.Children.Add(header);
+
+        var tabs = BuildTabSelector(pal, tabIndex);
+        Grid.SetRow(tabs, 1);
+        mainLayout.Children.Add(tabs);
+
+        var topDiv = new Border { Height = 1, Background = pal.DividerBrush };
+        Grid.SetRow(topDiv, 2);
+        mainLayout.Children.Add(topDiv);
+
+        var tabContent = tabIndex switch
+        {
+            0 => BuildMonitorTab(pal),
+            1 => BuildSettingsTab(pal),
+            _ => BuildModulesTab(pal)
+        };
+        var scroll = new ScrollViewer
+        {
+            VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
+            HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled,
+            Content = tabContent
+        };
+        if (UiChromeHelper.TryFindStyle("SlimScrollViewerStyle") is Style slimScroll)
+            scroll.Style = slimScroll;
+        Grid.SetRow(scroll, 3);
+        mainLayout.Children.Add(scroll);
+
+        var botDiv = new Border { Height = 1, Background = pal.DividerBrush };
+        Grid.SetRow(botDiv, 4);
+        mainLayout.Children.Add(botDiv);
+
+        var footer = BuildFooterBar(pal);
+        Grid.SetRow(footer, 5);
+        mainLayout.Children.Add(footer);
+
+        return new Border
+        {
+            Width = CardWidth,
+            Height = CardHeight,
+            CornerRadius = new CornerRadius(14),
+            BorderBrush = pal.Border,
+            BorderThickness = new Thickness(1),
+            Background = new LinearGradientBrush(
+                pal.WindowGradientStart,
+                pal.WindowGradientEnd,
+                new WpfPoint(0, 0),
+                new WpfPoint(1, 1)),
+            Effect = new DropShadowEffect
+            {
+                Color = Colors.Black,
+                Opacity = pal.IsDark ? 0.50 : 0.20,
+                BlurRadius = 16,
+                ShadowDepth = 4,
+                Direction = 270
+            },
+            Child = mainLayout
+        };
     }
 
     // MARK: - Drag via Header Bar
@@ -281,116 +704,7 @@ public partial class ControlCenterWindow : Window
         return false;
     }
 
-    // MARK: - Main Shell Layout
-
-    private FrameworkElement BuildControlCenterShell(HubPalette pal, int tabIndex)
-    {
-        var overlayRoot = new Grid
-        {
-            Width = CardWidth,
-            Height = CardHeight
-        };
-
-        var mainLayout = new Grid();
-        mainLayout.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto }); // Header
-        mainLayout.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto }); // Tabs
-        mainLayout.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto }); // Divider
-        mainLayout.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1, GridUnitType.Star) }); // Body
-        mainLayout.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto }); // Divider
-        mainLayout.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto }); // Footer
-
-        var header = BuildHeaderBar(pal);
-        AttachHeaderDrag(header);
-        Grid.SetRow(header, 0);
-        mainLayout.Children.Add(header);
-
-        var tabs = BuildTabSelector(pal, tabIndex);
-        Grid.SetRow(tabs, 1);
-        mainLayout.Children.Add(tabs);
-
-        var topDiv = new Border { Height = 1, Background = pal.DividerBrush };
-        Grid.SetRow(topDiv, 2);
-        mainLayout.Children.Add(topDiv);
-
-        var tabContent = tabIndex switch
-        {
-            0 => BuildMonitorTab(pal),
-            1 => BuildSettingsTab(pal),
-            _ => BuildModulesTab(pal)
-        };
-        var scroll = new ScrollViewer
-        {
-            VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
-            HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled,
-            Content = tabContent
-        };
-        _activeScrollViewer = scroll;
-        Grid.SetRow(scroll, 3);
-        mainLayout.Children.Add(scroll);
-
-        var botDiv = new Border { Height = 1, Background = pal.DividerBrush };
-        Grid.SetRow(botDiv, 4);
-        mainLayout.Children.Add(botDiv);
-
-        var footer = BuildFooterBar(pal);
-        Grid.SetRow(footer, 5);
-        mainLayout.Children.Add(footer);
-
-        overlayRoot.Children.Add(mainLayout);
-
-        // Toast Pill Overlay
-        if (!string.IsNullOrEmpty(_vm.ToastMessage))
-        {
-            overlayRoot.Children.Add(new Border
-            {
-                Background = HubPalette.Brush("#16A34A", 0.95),
-                CornerRadius = new CornerRadius(999),
-                Padding = new Thickness(14, 7, 14, 7),
-                HorizontalAlignment = WpfHorizontalAlignment.Center,
-                VerticalAlignment = WpfVerticalAlignment.Bottom,
-                Margin = new Thickness(16, 0, 16, 54),
-                Effect = new DropShadowEffect { Color = Colors.Black, Opacity = 0.28, BlurRadius = 8, ShadowDepth = 3 },
-                Child = new TextBlock
-                {
-                    Text = _vm.ToastMessage,
-                    FontSize = 11,
-                    FontWeight = FontWeights.Medium,
-                    Foreground = Brushes.White,
-                    TextWrapping = TextWrapping.Wrap,
-                    MaxWidth = 380
-                }
-            });
-        }
-
-        // Dual-Mode Sandbox Uninstall Modal
-        if (_pendingUninstallInstance != null)
-        {
-            overlayRoot.Children.Add(BuildUninstallConfirmOverlay(pal, _pendingUninstallInstance));
-        }
-
-        return new Border
-        {
-            Width = CardWidth,
-            Height = CardHeight,
-            CornerRadius = new CornerRadius(14),
-            BorderBrush = pal.Border,
-            BorderThickness = new Thickness(1),
-            Background = new LinearGradientBrush(
-                pal.WindowGradientStart,
-                pal.WindowGradientEnd,
-                new WpfPoint(0, 0),
-                new WpfPoint(1, 1)),
-            Effect = new DropShadowEffect
-            {
-                Color = Colors.Black,
-                Opacity = pal.IsDark ? 0.50 : 0.20,
-                BlurRadius = 16,
-                ShadowDepth = 4,
-                Direction = 270
-            },
-            Child = overlayRoot
-        };
-    }
+    // MARK: - Header, Tabs & Body Builders
 
     private UIElement BuildHeaderBar(HubPalette pal)
     {
@@ -466,9 +780,10 @@ public partial class ControlCenterWindow : Window
         var pinned = _vm.Settings.ControlCenterPinned;
         var pinBtn = CreateIconButton(
             "📌",
+            pal,
             pinned ? HubPalette.Brush("#F59E0B", 0.16) : pal.ControlSurface,
             pinned ? pal.AmberAccent : pal.TextMuted,
-            26, 26, 6,
+            26, 26, 7,
             pinned ? "取消窗口置顶" : "置顶工作台（切换窗口不遮挡）",
             () =>
             {
@@ -482,9 +797,10 @@ public partial class ControlCenterWindow : Window
 
         var closeBtn = CreateIconButton(
             "✕",
+            pal,
             pal.ControlSurface,
             pal.TextSecondary,
-            26, 26, 6,
+            26, 26, 7,
             "隐藏工作台（Esc）",
             Hide);
         rightBtns.Children.Add(closeBtn);
@@ -520,44 +836,37 @@ public partial class ControlCenterWindow : Window
 
     private WpfButton BuildTabPill(HubPalette pal, string label, int index, bool active)
     {
-        var border = new Border
+        var labelTxt = new TextBlock
         {
-            Padding = new Thickness(6, 6, 6, 6),
-            CornerRadius = new CornerRadius(7),
-            Background = active ? pal.IndigoTabFill : pal.SubtleCardSurface,
-            BorderBrush = active ? pal.IndigoTabStroke : pal.SubtleBorder,
-            BorderThickness = new Thickness(1),
-            Child = new TextBlock
-            {
-                Text = label,
-                FontSize = 11,
-                FontWeight = active ? FontWeights.Bold : FontWeights.Medium,
-                Foreground = active ? pal.IndigoTabText : pal.TextMuted,
-                HorizontalAlignment = WpfHorizontalAlignment.Center
-            }
+            Text = label,
+            FontSize = 11,
+            FontWeight = active ? FontWeights.Bold : FontWeights.Medium,
+            Foreground = active ? pal.IndigoTabText : pal.TextMuted,
+            HorizontalAlignment = WpfHorizontalAlignment.Center,
+            VerticalAlignment = WpfVerticalAlignment.Center
         };
 
-        var btn = new WpfButton
-        {
-            Content = border,
-            Background = Brushes.Transparent,
-            BorderThickness = new Thickness(0),
-            Padding = new Thickness(0),
-            HorizontalContentAlignment = WpfHorizontalAlignment.Stretch,
-            Cursor = WpfCursors.Hand
-        };
-        btn.Click += (_, _) =>
-        {
-            _selectedTab = index;
-            _savedScrollOffset = 0;
-            if (index == 2)
+        return UiChromeHelper.CreateShapeButton(
+            labelTxt,
+            pal,
+            active ? pal.IndigoTabFill : pal.SubtleCardSurface,
+            new CornerRadius(7),
+            new Thickness(6),
+            () =>
             {
-                _vm.RefreshRouterStatus();
-                _ = _vm.RefreshRecentConversationsAsync();
-            }
-            RefreshUI();
-        };
-        return btn;
+                _selectedTab = index;
+                MainScrollViewer.ScrollToVerticalOffset(0);
+                if (index == 2)
+                {
+                    _vm.RefreshRouterStatus();
+                    _ = _vm.RefreshRecentConversationsAsync();
+                }
+                RefreshUI();
+            },
+            ButtonTone.Neutral,
+            borderBrush: active ? pal.IndigoTabStroke : pal.SubtleBorder,
+            borderThickness: 1,
+            stretchHorizontal: true);
     }
 
     // MARK: - Tab 0: Monitor
@@ -732,6 +1041,7 @@ public partial class ControlCenterWindow : Window
 
         var reportBtn = CreateGradientPillButton(
             "✦ 本月战报",
+            pal,
             "#F59E0B",
             "#D97706",
             pal.IsDark ? Brushes.Black : Brushes.White,
@@ -990,11 +1300,13 @@ public partial class ControlCenterWindow : Window
         {
             var focusBtn = CreateSimpleButton(
                 "↗ 切窗口",
+                pal,
                 accentBrush,
                 Brushes.Black,
                 6,
                 new Thickness(8, 3.5, 8, 3.5),
-                () => _vm.FocusOrLaunch(inst));
+                () => _vm.FocusOrLaunch(inst),
+                ButtonTone.Vibrant);
             focusBtn.HorizontalAlignment = WpfHorizontalAlignment.Right;
             rightCol.Children.Add(focusBtn);
         }
@@ -1019,14 +1331,16 @@ public partial class ControlCenterWindow : Window
             rightCol.Children.Add(statusPill);
         }
 
-        rightCol.Children.Add(new TextBlock
+        var ramMetaBlock = new TextBlock
         {
             Text = $"{inst.MemoryMB} MB · {Formatters.RelativeMinutes(q.FetchedAt)}",
             FontSize = 9,
             Foreground = pal.TextMuted,
             HorizontalAlignment = WpfHorizontalAlignment.Right,
             Margin = new Thickness(0, 4, 0, 0)
-        });
+        };
+        _ramMetaTextBlocks[inst.Id] = ramMetaBlock;
+        rightCol.Children.Add(ramMetaBlock);
         Grid.SetColumn(rightCol, 1);
         topGrid.Children.Add(rightCol);
         cardStack.Children.Add(topGrid);
@@ -1066,7 +1380,7 @@ public partial class ControlCenterWindow : Window
                 Grid.SetColumn(warnText, 0);
                 loginBox.Children.Add(warnText);
 
-                var openLoginBtn = CreateSimpleButton("打开登录", HubPalette.Brush("#F59E0B"), Brushes.Black, 6, new Thickness(9, 5, 9, 5), () => _vm.OpenLoginForInstance(inst));
+                var openLoginBtn = CreateSimpleButton("打开登录", pal, HubPalette.Brush("#F59E0B"), Brushes.Black, 6, new Thickness(9, 5, 9, 5), () => _vm.OpenLoginForInstance(inst), ButtonTone.Vibrant);
                 Grid.SetColumn(openLoginBtn, 1);
                 loginBox.Children.Add(openLoginBtn);
 
@@ -1106,7 +1420,7 @@ public partial class ControlCenterWindow : Window
                 };
                 Grid.SetColumn(errTxt, 0);
                 errGrid.Children.Add(errTxt);
-                var retryBtn = CreateSimpleButton("重试", pal.ControlSurface, pal.TextPrimary, 5, new Thickness(8, 3.5, 8, 3.5), () => _vm.RefreshOfficialQuotas(force: true));
+                var retryBtn = CreateSimpleButton("重试", pal, pal.ControlSurface, pal.TextPrimary, 5, new Thickness(8, 3.5, 8, 3.5), () => _vm.RefreshOfficialQuotas(force: true));
                 Grid.SetColumn(retryBtn, 1);
                 errGrid.Children.Add(retryBtn);
                 cardStack.Children.Add(errGrid);
@@ -1317,41 +1631,41 @@ public partial class ControlCenterWindow : Window
     {
         var stack = new StackPanel { Orientation = WpfOrientation.Vertical };
 
-        var toggleBtn = new WpfButton
+        var toggleContent = new StackPanel
         {
-            Background = Brushes.Transparent,
-            BorderThickness = new Thickness(0),
-            HorizontalContentAlignment = WpfHorizontalAlignment.Stretch,
-            Padding = new Thickness(0),
-            Cursor = WpfCursors.Hand,
-            Content = new StackPanel
+            Orientation = WpfOrientation.Horizontal,
+            Children =
             {
-                Orientation = WpfOrientation.Horizontal,
-                Children =
+                new TextBlock
                 {
-                    new TextBlock
-                    {
-                        Text = _showOfflineDrawer ? "▾" : "▸",
-                        FontSize = 10,
-                        FontWeight = FontWeights.Bold,
-                        Foreground = pal.TextMuted,
-                        Margin = new Thickness(0, 0, 5, 0)
-                    },
-                    new TextBlock
-                    {
-                        Text = $"未启动的隔离客户端 ({offline.Count}) · 需要多开时点击启动",
-                        FontSize = 10.5,
-                        FontWeight = FontWeights.Medium,
-                        Foreground = pal.TextMuted
-                    }
+                    Text = _showOfflineDrawer ? "▾" : "▸",
+                    FontSize = 10,
+                    FontWeight = FontWeights.Bold,
+                    Foreground = pal.TextMuted,
+                    Margin = new Thickness(0, 0, 5, 0)
+                },
+                new TextBlock
+                {
+                    Text = $"未启动的隔离客户端 ({offline.Count}) · 需要多开时点击启动",
+                    FontSize = 10.5,
+                    FontWeight = FontWeights.Medium,
+                    Foreground = pal.TextMuted
                 }
             }
         };
-        toggleBtn.Click += (_, _) =>
-        {
-            _showOfflineDrawer = !_showOfflineDrawer;
-            RefreshUI();
-        };
+        var toggleBtn = UiChromeHelper.CreateShapeButton(
+            toggleContent,
+            pal,
+            Brushes.Transparent,
+            new CornerRadius(6),
+            new Thickness(4, 3, 4, 3),
+            () =>
+            {
+                _showOfflineDrawer = !_showOfflineDrawer;
+                RefreshUI();
+            },
+            ButtonTone.Neutral,
+            stretchHorizontal: true);
         stack.Children.Add(toggleBtn);
 
         if (_showOfflineDrawer)
@@ -1371,12 +1685,12 @@ public partial class ControlCenterWindow : Window
                 rowGrid.Children.Add(info);
 
                 var actions = new StackPanel { Orientation = WpfOrientation.Horizontal, VerticalAlignment = WpfVerticalAlignment.Center };
-                var startBtn = CreateSimpleButton("▶ 启动", pal.ControlSurface, pal.TextPrimary, 6, new Thickness(9, 4, 9, 4), () => _vm.FocusOrLaunch(inst));
+                var startBtn = CreateSimpleButton("▶ 启动", pal, pal.ControlSurface, pal.TextPrimary, 6, new Thickness(9, 4, 9, 4), () => _vm.FocusOrLaunch(inst));
                 actions.Children.Add(startBtn);
 
                 if (inst.Id != "primary")
                 {
-                    var delBtn = CreateIconButton("🗑", pal.ControlSurface, pal.TextMuted, 24, 24, 6, "安全移除启动器（可选保留沙盒数据）", () =>
+                    var delBtn = CreateIconButton("🗑", pal, pal.ControlSurface, pal.TextMuted, 24, 24, 6, "安全移除启动器（可选保留沙盒数据）", () =>
                     {
                         _pendingUninstallInstance = inst;
                         RefreshUI();
@@ -1469,6 +1783,51 @@ public partial class ControlCenterWindow : Window
 
         if (_vm.Settings.HudMode == HudMode.DynamicIsland)
         {
+            var styleRow = new Grid { Margin = new Thickness(0, 2, 0, 8) };
+            styleRow.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+            styleRow.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+            var styleLbl = new TextBlock { Text = "横幅背景风格", FontSize = 11, Foreground = pal.TextSecondary, VerticalAlignment = WpfVerticalAlignment.Center };
+            Grid.SetColumn(styleLbl, 0);
+            styleRow.Children.Add(styleLbl);
+
+            var pillsGrid = new Grid { Width = 176 };
+            pillsGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+            pillsGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(6) });
+            pillsGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+
+            var styleChoices = new[]
+            {
+                (HudBannerStyle.Solid, "纯色（推荐）"),
+                (HudBannerStyle.Gradient, "流光渐变")
+            };
+            for (var i = 0; i < styleChoices.Length; i++)
+            {
+                var (bs, label) = styleChoices[i];
+                var selected = _vm.Settings.HudBannerStyle == bs;
+                var pillBtn = UiChromeHelper.CreateTextButton(
+                    label,
+                    pal,
+                    selected ? pal.IndigoTabFill : pal.InnerSurface,
+                    selected ? pal.IndigoTabText : pal.TextMuted,
+                    new CornerRadius(7),
+                    new Thickness(6, 4.5, 6, 4.5),
+                    () =>
+                    {
+                        _vm.Settings.HudBannerStyle = bs;
+                        _vm.NotifyHudSettingsChanged();
+                    },
+                    fontSize: 10,
+                    fontWeight: selected ? FontWeights.Bold : FontWeights.Medium,
+                    borderBrush: selected ? pal.IndigoTabStroke : pal.SubtleBorder,
+                    borderThickness: 1,
+                    stretchHorizontal: true);
+                Grid.SetColumn(pillBtn, i * 2);
+                pillsGrid.Children.Add(pillBtn);
+            }
+            Grid.SetColumn(pillsGrid, 1);
+            styleRow.Children.Add(pillsGrid);
+            hudStack.Children.Add(styleRow);
+
             var anchorRow = new Grid { Margin = new Thickness(0, 2, 0, 8) };
             anchorRow.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
             anchorRow.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
@@ -1477,6 +1836,7 @@ public partial class ControlCenterWindow : Window
             anchorRow.Children.Add(lbl);
 
             var cb = BuildStyledComboBox(
+                pal,
                 Enum.GetValues<IslandAnchor>().Select(a => (a, a.TitleCN())),
                 _vm.Settings.IslandAnchor,
                 val =>
@@ -1499,6 +1859,7 @@ public partial class ControlCenterWindow : Window
             edgeRow.Children.Add(lbl);
 
             var cb = BuildStyledComboBox(
+                pal,
                 Enum.GetValues<SideRailEdge>().Select(e => (e, e.TitleCN())),
                 _vm.Settings.SideRailEdge,
                 val =>
@@ -1528,7 +1889,7 @@ public partial class ControlCenterWindow : Window
         var resetHint = new TextBlock { Text = "如果悬浮框或工作台被拖偏，可一键复位", FontSize = 10, Foreground = pal.TextMuted, VerticalAlignment = WpfVerticalAlignment.Center };
         Grid.SetColumn(resetHint, 0);
         resetGrid.Children.Add(resetHint);
-        var resetBtn = CreateSimpleButton("重置全部位置", pal.ControlSurface, pal.TextPrimary, 6, new Thickness(9, 4.5, 9, 4.5), () =>
+        var resetBtn = CreateSimpleButton("重置全部位置", pal, pal.ControlSurface, pal.TextPrimary, 6, new Thickness(9, 4.5, 9, 4.5), () =>
         {
             _vm.Settings.ResetAllWindowPositions();
             PositionSafely();
@@ -1579,7 +1940,7 @@ public partial class ControlCenterWindow : Window
         Grid.SetColumn(alertCheck, 0);
         alertGrid.Children.Add(alertCheck);
 
-        var testAlertBtn = CreateSimpleButton("测试通知", pal.ControlSurface, pal.TextPrimary, 5, new Thickness(8, 3.5, 8, 3.5), () => _vm.SendTestLowQuotaAlert());
+        var testAlertBtn = CreateSimpleButton("测试通知", pal, pal.ControlSurface, pal.TextPrimary, 5, new Thickness(8, 3.5, 8, 3.5), () => _vm.SendTestLowQuotaAlert());
         testAlertBtn.Margin = new Thickness(6, 0, 0, 0);
         Grid.SetColumn(testAlertBtn, 1);
         alertGrid.Children.Add(testAlertBtn);
@@ -1645,22 +2006,25 @@ public partial class ControlCenterWindow : Window
             VerticalContentAlignment = WpfVerticalAlignment.Center,
             ToolTip = "输入名称，如 Work、Pro 2、副号"
         };
-        nameBox.TextChanged += (_, _) => _newInstanceName = nameBox.Text;
+        nameBox.LostKeyboardFocus += (_, _) => FlushDeferredRefreshIfNeeded();
+
+        var placeholder = new TextBlock
+        {
+            Text = "输入名称，如 Work、Pro 2、副号",
+            FontSize = 11,
+            Foreground = pal.TextFaint,
+            IsHitTestVisible = false,
+            VerticalAlignment = WpfVerticalAlignment.Center,
+            Visibility = string.IsNullOrEmpty(_newInstanceName) ? Visibility.Visible : Visibility.Collapsed
+        };
+        nameBox.TextChanged += (_, _) =>
+        {
+            _newInstanceName = nameBox.Text;
+            placeholder.Visibility = string.IsNullOrEmpty(nameBox.Text) ? Visibility.Visible : Visibility.Collapsed;
+        };
 
         var boxOverlay = new Grid();
-        if (string.IsNullOrEmpty(_newInstanceName))
-        {
-            var placeholder = new TextBlock
-            {
-                Text = "输入名称，如 Work、Pro 2、副号",
-                FontSize = 11,
-                Foreground = pal.TextFaint,
-                IsHitTestVisible = false,
-                VerticalAlignment = WpfVerticalAlignment.Center
-            };
-            nameBox.TextChanged += (_, _) => placeholder.Visibility = string.IsNullOrEmpty(nameBox.Text) ? Visibility.Visible : Visibility.Collapsed;
-            boxOverlay.Children.Add(placeholder);
-        }
+        boxOverlay.Children.Add(placeholder);
         boxOverlay.Children.Add(nameBox);
 
         var boxBorder = new Border
@@ -1677,6 +2041,7 @@ public partial class ControlCenterWindow : Window
 
         var createBtn = CreateSimpleButton(
             _vm.IsCreatingInstance ? "创建中..." : "＋ 一键创建",
+            pal,
             HubPalette.Brush("#6366F1"),
             Brushes.White,
             7,
@@ -1687,9 +2052,11 @@ public partial class ControlCenterWindow : Window
                 if (ok)
                 {
                     _newInstanceName = string.Empty;
+                    _lastTabBodyKey = null;
                     RefreshUI();
                 }
-            });
+            },
+            ButtonTone.Vibrant);
         createBtn.IsEnabled = !_vm.IsCreatingInstance;
         Grid.SetColumn(createBtn, 2);
         inputRow.Children.Add(createBtn);
@@ -1743,7 +2110,7 @@ public partial class ControlCenterWindow : Window
             case SmartRouterStatus.Active:
                 rInfo.Children.Add(new TextBlock { Text = "状态：已启用 · 正在接管 antigravity:// (HKCU)", FontSize = 11, FontWeight = FontWeights.SemiBold, Foreground = pal.GreenStatus });
                 rInfo.Children.Add(new TextBlock { Text = "多开授权完成后自动精准跳回发起登录的对应窗口", FontSize = 9.5, Foreground = pal.TextMuted, TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 2, 0, 0) });
-                var pauseBtn = CreateSimpleButton("暂停路由", pal.ControlSurface, pal.TextSecondary, 6, new Thickness(8, 4.5, 8, 4.5), () => _vm.RestoreOfficialRouterHandler());
+                var pauseBtn = CreateSimpleButton("暂停路由", pal, pal.ControlSurface, pal.TextSecondary, 6, new Thickness(8, 4.5, 8, 4.5), () => _vm.RestoreOfficialRouterHandler());
                 Grid.SetColumn(pauseBtn, 2);
                 routerGrid.Children.Add(pauseBtn);
                 break;
@@ -1751,7 +2118,7 @@ public partial class ControlCenterWindow : Window
             case SmartRouterStatus.InstalledInactive:
                 rInfo.Children.Add(new TextBlock { Text = "状态：已就绪，当前为官方默认协议", FontSize = 11, FontWeight = FontWeights.SemiBold, Foreground = pal.AmberAccent });
                 rInfo.Children.Add(new TextBlock { Text = "点击右侧按钮免管理员权限一键接管 antigravity://", FontSize = 9.5, Foreground = pal.TextMuted, TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 2, 0, 0) });
-                var actBtn = CreateSimpleButton("一键激活", pal.GreenStatus, Brushes.White, 6, new Thickness(10, 5, 10, 5), () => _vm.ActivateSmartRouter());
+                var actBtn = CreateSimpleButton("一键激活", pal, pal.GreenStatus, Brushes.White, 6, new Thickness(10, 5, 10, 5), () => _vm.ActivateSmartRouter(), ButtonTone.Vibrant);
                 Grid.SetColumn(actBtn, 2);
                 routerGrid.Children.Add(actBtn);
                 break;
@@ -1793,13 +2160,14 @@ public partial class ControlCenterWindow : Window
             pickerRow.Children.Add(srcLbl);
 
             var convCb = BuildStyledComboBox(
+                pal,
                 _vm.RecentConversations.Select(c => (c.Id, c.DisplayLabel)),
                 _vm.SelectedHandoverConversationId,
                 val => _vm.SelectedHandoverConversationId = val);
             Grid.SetColumn(convCb, 2);
             pickerRow.Children.Add(convCb);
 
-            var refBtn = CreateIconButton("↻", pal.ControlSurface, pal.TextSecondary, 24, 24, 6, "刷新最近对话列表", () => _ = _vm.RefreshRecentConversationsAsync());
+            var refBtn = CreateIconButton("↻", pal, pal.ControlSurface, pal.TextSecondary, 24, 24, 6, "刷新最近对话列表", () => _ = _vm.RefreshRecentConversationsAsync());
             Grid.SetColumn(refBtn, 4);
             pickerRow.Children.Add(refBtn);
             handoverStack.Children.Add(pickerRow);
@@ -1812,29 +2180,27 @@ public partial class ControlCenterWindow : Window
 
         var genBtn = CreateGradientPillButton(
             "⚡ 零额度直出交接包（粘贴给新号）",
+            pal,
             "#6366F1",
             "#3B82F6",
             Brushes.White,
             "纯本地离线提取交接包并复制到剪贴板",
-            () => _ = _vm.GenerateZeroQuotaHandoverAsync());
-        if (genBtn.Content is Border gb)
-        {
-            gb.CornerRadius = new CornerRadius(7);
-            gb.Padding = new Thickness(11, 6, 11, 6);
-            if (gb.Child is TextBlock gtb) gtb.FontSize = 10.5;
-        }
+            () => _ = _vm.GenerateZeroQuotaHandoverAsync(),
+            cornerRadius: 7,
+            padding: new Thickness(11, 6, 11, 6),
+            fontSize: 10.5);
         Grid.SetColumn(genBtn, 0);
         handoverBtns.Children.Add(genBtn);
 
         if (!string.IsNullOrEmpty(_vm.LastHandoverFilePath))
         {
-            var openSnapBtn = CreateSimpleButton("查看快照", pal.ControlSurface, pal.TextSecondary, 6, new Thickness(8, 5, 8, 5), _vm.OpenLastHandoverInExplorer);
+            var openSnapBtn = CreateSimpleButton("查看快照", pal, pal.ControlSurface, pal.TextSecondary, 6, new Thickness(8, 5, 8, 5), _vm.OpenLastHandoverInExplorer);
             Grid.SetColumn(openSnapBtn, 2);
             handoverBtns.Children.Add(openSnapBtn);
         }
         else
         {
-            var legacyBtn = CreateSimpleButton("旧窗总结口令", pal.ControlSurface, pal.TextSecondary, 6, new Thickness(8, 5, 8, 5), _vm.CopyLegacyHandoverPrompt);
+            var legacyBtn = CreateSimpleButton("旧窗总结口令", pal, pal.ControlSurface, pal.TextSecondary, 6, new Thickness(8, 5, 8, 5), _vm.CopyLegacyHandoverPrompt);
             legacyBtn.ToolTip = "当旧账号还有余额时，可复制口令让旧 Agent 自己先整理提交";
             Grid.SetColumn(legacyBtn, 2);
             handoverBtns.Children.Add(legacyBtn);
@@ -1882,11 +2248,11 @@ public partial class ControlCenterWindow : Window
         Grid.SetColumn(syncHint, 0);
         syncRow.Children.Add(syncHint);
 
-        var skillsBtn = CreateSimpleButton("同步 Skills", pal.GreenStatus, Brushes.White, 6, new Thickness(9, 5, 9, 5), () => _vm.SyncSkillsFromPrimaryToSandboxes());
+        var skillsBtn = CreateSimpleButton("同步 Skills", pal, pal.GreenStatus, Brushes.White, 6, new Thickness(9, 5, 9, 5), () => _vm.SyncSkillsFromPrimaryToSandboxes(), ButtonTone.Vibrant);
         Grid.SetColumn(skillsBtn, 1);
         syncRow.Children.Add(skillsBtn);
 
-        var mcpBtn = CreateSimpleButton("同步 MCP", pal.SkyAccent, Brushes.White, 6, new Thickness(9, 5, 9, 5), () => _vm.SyncMcpConfigFromPrimaryToSandboxes());
+        var mcpBtn = CreateSimpleButton("同步 MCP", pal, pal.SkyAccent, Brushes.White, 6, new Thickness(9, 5, 9, 5), () => _vm.SyncMcpConfigFromPrimaryToSandboxes(), ButtonTone.Vibrant);
         Grid.SetColumn(mcpBtn, 3);
         syncRow.Children.Add(mcpBtn);
 
@@ -1915,6 +2281,7 @@ public partial class ControlCenterWindow : Window
             var active = _vm.Settings.HudMode == m;
             var btn = CreateIconButton(
                 glyph,
+                pal,
                 active ? pal.IndigoTabFill : Brushes.Transparent,
                 active ? pal.IndigoTabText : pal.TextMuted,
                 24, 22, 5,
@@ -1977,6 +2344,7 @@ public partial class ControlCenterWindow : Window
         var rightBtns = new StackPanel { Orientation = WpfOrientation.Horizontal, VerticalAlignment = WpfVerticalAlignment.Center };
         var refreshBtn = CreateSimpleButton(
             _vm.IsFetchingOfficialQuotas ? "⏳ 同步中" : "↻ 刷新额度",
+            pal,
             pal.ControlSurface,
             pal.TextPrimary,
             6,
@@ -1989,7 +2357,7 @@ public partial class ControlCenterWindow : Window
         refreshBtn.Margin = new Thickness(0, 0, 6, 0);
         rightBtns.Children.Add(refreshBtn);
 
-        var quitBtn = CreateSimpleButton("退出", pal.ControlSurface, pal.TextSecondary, 6, new Thickness(10, 5, 10, 5), _onQuit);
+        var quitBtn = CreateSimpleButton("退出", pal, pal.ControlSurface, pal.TextSecondary, 6, new Thickness(10, 5, 10, 5), _onQuit);
         rightBtns.Children.Add(quitBtn);
 
         Grid.SetColumn(rightBtns, 4);
@@ -2024,6 +2392,7 @@ public partial class ControlCenterWindow : Window
 
         var keepBtn = CreateSimpleButton(
             "仅移除启动器（保留数据）",
+            pal,
             HubPalette.Brush("#6366F1"),
             Brushes.White,
             7,
@@ -2034,13 +2403,15 @@ public partial class ControlCenterWindow : Window
                 _pendingUninstallInstance = null;
                 if (target != null) await _vm.RemoveSandboxInstanceAsync(target, purgeData: false);
                 RefreshUI();
-            });
-        keepBtn.HorizontalAlignment = WpfHorizontalAlignment.Stretch;
+            },
+            ButtonTone.Vibrant,
+            stretchHorizontal: true);
         keepBtn.Margin = new Thickness(0, 0, 0, 7);
         modalStack.Children.Add(keepBtn);
 
         var purgeBtn = CreateSimpleButton(
             "彻底删除（含沙盒数据）",
+            pal,
             pal.CrimsonAccent,
             Brushes.White,
             7,
@@ -2051,13 +2422,15 @@ public partial class ControlCenterWindow : Window
                 _pendingUninstallInstance = null;
                 if (target != null) await _vm.RemoveSandboxInstanceAsync(target, purgeData: true);
                 RefreshUI();
-            });
-        purgeBtn.HorizontalAlignment = WpfHorizontalAlignment.Stretch;
+            },
+            ButtonTone.Vibrant,
+            stretchHorizontal: true);
         purgeBtn.Margin = new Thickness(0, 0, 0, 7);
         modalStack.Children.Add(purgeBtn);
 
         var cancelBtn = CreateSimpleButton(
             "取消",
+            pal,
             pal.ControlSurface,
             pal.TextPrimary,
             7,
@@ -2066,8 +2439,8 @@ public partial class ControlCenterWindow : Window
             {
                 _pendingUninstallInstance = null;
                 RefreshUI();
-            });
-        cancelBtn.HorizontalAlignment = WpfHorizontalAlignment.Stretch;
+            },
+            stretchHorizontal: true);
         modalStack.Children.Add(cancelBtn);
 
         return new Border
@@ -2118,50 +2491,42 @@ public partial class ControlCenterWindow : Window
 
     private static UIElement BuildOptionTile(HubPalette pal, string glyph, string title, bool selected, Action onClick)
     {
-        var border = new Border
+        var innerStack = new StackPanel
         {
-            Padding = new Thickness(6, 9, 6, 9),
-            CornerRadius = new CornerRadius(8),
-            Background = selected ? pal.IndigoTabFill : pal.InnerSurface,
-            BorderBrush = selected ? pal.IndigoTabStroke : pal.SubtleBorder,
-            BorderThickness = new Thickness(1),
-            Child = new StackPanel
+            Orientation = WpfOrientation.Vertical,
+            HorizontalAlignment = WpfHorizontalAlignment.Center,
+            Children =
             {
-                Orientation = WpfOrientation.Vertical,
-                HorizontalAlignment = WpfHorizontalAlignment.Center,
-                Children =
+                new TextBlock
                 {
-                    new TextBlock
-                    {
-                        Text = glyph,
-                        FontSize = 14,
-                        Foreground = selected ? pal.IndigoTabText : pal.TextMuted,
-                        HorizontalAlignment = WpfHorizontalAlignment.Center,
-                        Margin = new Thickness(0, 0, 0, 4)
-                    },
-                    new TextBlock
-                    {
-                        Text = title,
-                        FontSize = 10.5,
-                        FontWeight = FontWeights.SemiBold,
-                        Foreground = selected ? pal.IndigoTabText : pal.TextMuted,
-                        HorizontalAlignment = WpfHorizontalAlignment.Center
-                    }
+                    Text = glyph,
+                    FontSize = 14,
+                    Foreground = selected ? pal.IndigoTabText : pal.TextMuted,
+                    HorizontalAlignment = WpfHorizontalAlignment.Center,
+                    Margin = new Thickness(0, 0, 0, 4)
+                },
+                new TextBlock
+                {
+                    Text = title,
+                    FontSize = 10.5,
+                    FontWeight = FontWeights.SemiBold,
+                    Foreground = selected ? pal.IndigoTabText : pal.TextMuted,
+                    HorizontalAlignment = WpfHorizontalAlignment.Center
                 }
             }
         };
 
-        var btn = new WpfButton
-        {
-            Content = border,
-            Background = Brushes.Transparent,
-            BorderThickness = new Thickness(0),
-            Padding = new Thickness(0),
-            HorizontalContentAlignment = WpfHorizontalAlignment.Stretch,
-            Cursor = WpfCursors.Hand
-        };
-        btn.Click += (_, _) => onClick();
-        return btn;
+        return UiChromeHelper.CreateShapeButton(
+            innerStack,
+            pal,
+            selected ? pal.IndigoTabFill : pal.InnerSurface,
+            new CornerRadius(8),
+            new Thickness(6, 9, 6, 9),
+            onClick,
+            ButtonTone.Neutral,
+            borderBrush: selected ? pal.IndigoTabStroke : pal.SubtleBorder,
+            borderThickness: 1,
+            stretchHorizontal: true);
     }
 
     private static UIElement BuildPolicyOptionCard(HubPalette pal, HudVisibilityPolicy policy, bool selected, Action onClick)
@@ -2212,192 +2577,83 @@ public partial class ControlCenterWindow : Window
         row.Children.Add(check);
 
         var skyColor = pal.SkyAccent.Color;
-        var border = new Border
-        {
-            Margin = new Thickness(0, 0, 0, 7),
-            Padding = new Thickness(10, 8, 10, 8),
-            CornerRadius = new CornerRadius(8),
-            Background = selected
-                ? new SolidColorBrush(Color.FromArgb((byte)Math.Round((pal.IsDark ? 0.14 : 0.10) * 255), skyColor.R, skyColor.G, skyColor.B))
-                : pal.InnerSurface,
-            BorderBrush = selected
-                ? new SolidColorBrush(Color.FromArgb(166, skyColor.R, skyColor.G, skyColor.B))
-                : pal.SubtleBorder,
-            BorderThickness = new Thickness(1),
-            Child = row
-        };
+        var bg = selected
+            ? new SolidColorBrush(Color.FromArgb((byte)Math.Round((pal.IsDark ? 0.14 : 0.10) * 255), skyColor.R, skyColor.G, skyColor.B))
+            : pal.InnerSurface;
+        var stroke = selected
+            ? new SolidColorBrush(Color.FromArgb(166, skyColor.R, skyColor.G, skyColor.B))
+            : pal.SubtleBorder;
 
-        var btn = new WpfButton
-        {
-            Content = border,
-            Background = Brushes.Transparent,
-            BorderThickness = new Thickness(0),
-            Padding = new Thickness(0),
-            HorizontalContentAlignment = WpfHorizontalAlignment.Stretch,
-            Cursor = WpfCursors.Hand
-        };
-        btn.Click += (_, _) => onClick();
+        var btn = UiChromeHelper.CreateShapeButton(
+            row,
+            pal,
+            bg,
+            new CornerRadius(8),
+            new Thickness(10, 8, 10, 8),
+            onClick,
+            ButtonTone.Neutral,
+            borderBrush: stroke,
+            borderThickness: 1,
+            stretchHorizontal: true);
+        btn.Margin = new Thickness(0, 0, 0, 7);
         return btn;
     }
 
-    private static CheckBox BuildCheckRow(HubPalette pal, string label, bool isChecked, Action<bool> onToggle)
-    {
-        var cb = new CheckBox
-        {
-            IsChecked = isChecked,
-            Margin = new Thickness(0, 2, 0, 2),
-            VerticalContentAlignment = WpfVerticalAlignment.Center,
-            Cursor = WpfCursors.Hand,
-            Content = new TextBlock
-            {
-                Text = label,
-                FontSize = 11,
-                Foreground = pal.TextPrimary,
-                TextWrapping = TextWrapping.Wrap
-            }
-        };
-        cb.Checked += (_, _) => onToggle(true);
-        cb.Unchecked += (_, _) => onToggle(false);
-        return cb;
-    }
+    private static CheckBox BuildCheckRow(HubPalette pal, string label, bool isChecked, Action<bool> onToggle) =>
+        UiChromeHelper.BuildSwitchRow(pal, label, isChecked, onToggle);
 
-    private static ComboBox BuildStyledComboBox<T>(
+    private ComboBox BuildStyledComboBox<T>(
+        HubPalette pal,
         IEnumerable<(T value, string label)> items,
         T selectedValue,
-        Action<T> onChanged)
-    {
-        var itemList = items.Select(i => new ComboBoxItem
-        {
-            Tag = i.value,
-            Content = i.label,
-            Foreground = Brushes.Black
-        }).ToList();
-
-        var cb = new ComboBox
-        {
-            ItemsSource = itemList,
-            SelectedIndex = Math.Max(0, itemList.FindIndex(i => EqualityComparer<T>.Default.Equals((T)i.Tag!, selectedValue))),
-            FontSize = 10.5,
-            Padding = new Thickness(6, 3, 6, 3),
-            Foreground = Brushes.Black
-        };
-        cb.SelectionChanged += (_, _) =>
-        {
-            if (cb.SelectedItem is ComboBoxItem cbi && cbi.Tag is T val)
-                onChanged(val);
-        };
-        return cb;
-    }
+        Action<T> onChanged) =>
+        UiChromeHelper.BuildThemeComboBox(pal, items, selectedValue, onChanged, FlushDeferredRefreshIfNeeded);
 
     private static WpfButton CreateSimpleButton(
         string text,
+        HubPalette pal,
         Brush bg,
         Brush fg,
         double radius,
         Thickness padding,
-        Action onClick)
-    {
-        var border = new Border
-        {
-            Background = bg,
-            CornerRadius = new CornerRadius(radius),
-            Padding = padding,
-            Child = new TextBlock
-            {
-                Text = text,
-                FontSize = 10,
-                FontWeight = FontWeights.SemiBold,
-                Foreground = fg,
-                HorizontalAlignment = WpfHorizontalAlignment.Center,
-                VerticalAlignment = WpfVerticalAlignment.Center
-            }
-        };
-
-        var btn = new WpfButton
-        {
-            Content = border,
-            Background = Brushes.Transparent,
-            BorderThickness = new Thickness(0),
-            Padding = new Thickness(0),
-            Cursor = WpfCursors.Hand
-        };
-        btn.Click += (_, _) => onClick();
-        return btn;
-    }
+        Action onClick,
+        ButtonTone tone = ButtonTone.Neutral,
+        bool stretchHorizontal = false) =>
+        UiChromeHelper.CreateTextButton(
+            text,
+            pal,
+            bg,
+            fg,
+            new CornerRadius(radius),
+            padding,
+            onClick,
+            fontSize: 10,
+            tone: tone,
+            stretchHorizontal: stretchHorizontal);
 
     private static WpfButton CreateIconButton(
         string glyph,
+        HubPalette pal,
         Brush bg,
         Brush fg,
         double width,
         double height,
         double radius,
         string tooltip,
-        Action onClick)
-    {
-        var border = new Border
-        {
-            Width = width,
-            Height = height,
-            CornerRadius = new CornerRadius(radius),
-            Background = bg,
-            Child = new TextBlock
-            {
-                Text = glyph,
-                FontSize = 11,
-                FontWeight = FontWeights.Bold,
-                Foreground = fg,
-                HorizontalAlignment = WpfHorizontalAlignment.Center,
-                VerticalAlignment = WpfVerticalAlignment.Center
-            }
-        };
-
-        var btn = new WpfButton
-        {
-            Content = border,
-            Background = Brushes.Transparent,
-            BorderThickness = new Thickness(0),
-            Padding = new Thickness(0),
-            Cursor = WpfCursors.Hand,
-            ToolTip = tooltip
-        };
-        btn.Click += (_, _) => onClick();
-        return btn;
-    }
+        Action onClick,
+        ButtonTone tone = ButtonTone.Neutral) =>
+        UiChromeHelper.CreateIconButton(glyph, pal, bg, fg, width, height, radius, tooltip, onClick, fontSize: 11, tone: tone);
 
     private static WpfButton CreateGradientPillButton(
         string text,
+        HubPalette pal,
         string startHex,
         string endHex,
         Brush fg,
         string tooltip,
-        Action onClick)
-    {
-        var border = new Border
-        {
-            Padding = new Thickness(8, 3.5, 8, 3.5),
-            CornerRadius = new CornerRadius(999),
-            Background = new LinearGradientBrush(HubPalette.FromHex(startHex), HubPalette.FromHex(endHex), 0),
-            Child = new TextBlock
-            {
-                Text = text,
-                FontSize = 9.5,
-                FontWeight = FontWeights.Bold,
-                Foreground = fg,
-                HorizontalAlignment = WpfHorizontalAlignment.Center
-            }
-        };
-
-        var btn = new WpfButton
-        {
-            Content = border,
-            Background = Brushes.Transparent,
-            BorderThickness = new Thickness(0),
-            Padding = new Thickness(0),
-            Cursor = WpfCursors.Hand,
-            ToolTip = tooltip
-        };
-        btn.Click += (_, _) => onClick();
-        return btn;
-    }
+        Action onClick,
+        double cornerRadius = 999,
+        Thickness? padding = null,
+        double fontSize = 9.5) =>
+        UiChromeHelper.CreateGradientPillButton(text, pal, startHex, endHex, fg, tooltip, onClick, cornerRadius, padding, fontSize);
 }

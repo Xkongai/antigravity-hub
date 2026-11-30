@@ -27,6 +27,12 @@ public enum HudVisibilityPolicy
     AlwaysOnTop
 }
 
+public enum HudBannerStyle
+{
+    Solid,
+    Gradient
+}
+
 public enum SmartRouterStatus
 {
     Active,
@@ -97,5 +103,12 @@ public static class EnumDisplayExtensions
         AppAppearanceMode.Dark => "深色模式",
         AppAppearanceMode.Light => "浅色模式",
         _ => "跟随系统"
+    };
+
+    public static string TitleCN(this HudBannerStyle style) => style switch
+    {
+        HudBannerStyle.Solid => "纯色背景（推荐）",
+        HudBannerStyle.Gradient => "流光渐变",
+        _ => "纯色背景（推荐）"
     };
 }

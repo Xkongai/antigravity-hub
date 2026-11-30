@@ -20,8 +20,8 @@
                 Padding="14,12">
             <Border.Background>
                 <LinearGradientBrush StartPoint="0,0" EndPoint="1,1">
-                    <GradientStop Color="#F70F172A" Offset="0" />
-                    <GradientStop Color="#F51E293B" Offset="1" />
+                    <GradientStop Color="#FF0F172A" Offset="0" />
+                    <GradientStop Color="#FF1E293B" Offset="1" />
                 </LinearGradientBrush>
             </Border.Background>
             <Border.Effect>
@@ -63,21 +63,38 @@
                                    VerticalAlignment="Center" />
                         <Button x:Name="CloseBtn"
                                 Grid.Column="2"
+                                Style="{StaticResource FlatButtonStyle}"
                                 Width="18"
                                 Height="18"
                                 Cursor="Hand"
-                                Background="Transparent"
-                                BorderThickness="0"
-                                Padding="0"
                                 Click="OnCloseClicked">
-                            <Border Width="18" Height="18" CornerRadius="9" Background="#14FFFFFF">
-                                <TextBlock Text="✕"
-                                           FontSize="9"
-                                           FontWeight="Bold"
-                                           Foreground="#8CFFFFFF"
-                                           HorizontalAlignment="Center"
-                                           VerticalAlignment="Center" />
-                            </Border>
+                            <Grid Width="18" Height="18">
+                                <Border CornerRadius="9" Background="#14FFFFFF">
+                                    <TextBlock Text="✕"
+                                               FontSize="9"
+                                               FontWeight="Bold"
+                                               Foreground="#8CFFFFFF"
+                                               HorizontalAlignment="Center"
+                                               VerticalAlignment="Center" />
+                                </Border>
+                                <Border CornerRadius="9" BorderThickness="1" IsHitTestVisible="False">
+                                    <Border.Style>
+                                        <Style TargetType="Border">
+                                            <Setter Property="Background" Value="Transparent" />
+                                            <Setter Property="BorderBrush" Value="Transparent" />
+                                            <Style.Triggers>
+                                                <DataTrigger Binding="{Binding IsMouseOver, RelativeSource={RelativeSource AncestorType=Button}}" Value="True">
+                                                    <Setter Property="Background" Value="#2EFFFFFF" />
+                                                    <Setter Property="BorderBrush" Value="#4DFFFFFF" />
+                                                </DataTrigger>
+                                                <DataTrigger Binding="{Binding IsPressed, RelativeSource={RelativeSource AncestorType=Button}}" Value="True">
+                                                    <Setter Property="Background" Value="#4DFFFFFF" />
+                                                </DataTrigger>
+                                            </Style.Triggers>
+                                        </Style>
+                                    </Border.Style>
+                                </Border>
+                            </Grid>
                         </Button>
                     </Grid>
                     <TextBlock x:Name="BodyText"

@@ -11,5 +11,57 @@
         ResizeMode="NoResize"
         UseLayoutRounding="True"
         SnapsToDevicePixels="True">
-    <Grid x:Name="RootHost" Margin="10" />
+    <Border x:Name="OuterCardBorder"
+            Width="456"
+            Height="748"
+            Margin="10"
+            CornerRadius="14"
+            BorderThickness="1"
+            SnapsToDevicePixels="True">
+        <Border.Effect>
+            <DropShadowEffect x:Name="OuterShadow"
+                              Color="Black"
+                              Opacity="0.50"
+                              BlurRadius="16"
+                              ShadowDepth="4"
+                              Direction="270" />
+        </Border.Effect>
+        <Grid x:Name="OverlayRoot">
+            <Grid x:Name="MainLayout">
+                <Grid.RowDefinitions>
+                    <RowDefinition Height="Auto" />
+                    <RowDefinition Height="Auto" />
+                    <RowDefinition Height="Auto" />
+                    <RowDefinition Height="*" />
+                    <RowDefinition Height="Auto" />
+                    <RowDefinition Height="Auto" />
+                </Grid.RowDefinitions>
+
+                <ContentControl x:Name="HeaderHost" Grid.Row="0" Focusable="False" />
+                <ContentControl x:Name="TabsHost" Grid.Row="1" Focusable="False" />
+                <Border x:Name="TopDivider" Grid.Row="2" Height="1" />
+                <ScrollViewer x:Name="MainScrollViewer"
+                              Grid.Row="3"
+                              Style="{StaticResource SlimScrollViewerStyle}"
+                              VerticalScrollBarVisibility="Auto"
+                              HorizontalScrollBarVisibility="Disabled">
+                    <ContentControl x:Name="TabContentHost" Focusable="False" />
+                </ScrollViewer>
+                <Border x:Name="BottomDivider" Grid.Row="4" Height="1" />
+                <ContentControl x:Name="FooterHost" Grid.Row="5" Focusable="False" />
+            </Grid>
+
+            <ContentControl x:Name="ToastHost"
+                            Focusable="False"
+                            IsHitTestVisible="False"
+                            HorizontalAlignment="Center"
+                            VerticalAlignment="Bottom"
+                            Margin="16,0,16,54"
+                            Visibility="Collapsed" />
+
+            <ContentControl x:Name="ModalHost"
+                            Focusable="False"
+                            Visibility="Collapsed" />
+        </Grid>
+    </Border>
 </Window>

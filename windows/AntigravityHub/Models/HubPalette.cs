@@ -46,12 +46,12 @@ public sealed class HubPalette
     public MediaColor WindowGradientEnd => IsDark ? FromHex("#131A2B") : FromHex("#EEF2F8");
 
     public SolidBrush HudSurface => IsDark
-        ? Brush("#0D111C", 0.95)
-        : Brush("#FFFFFF", 0.96);
+        ? Brush("#0F172A", 1.0)
+        : Brush("#FFFFFF", 1.0);
 
     public SolidBrush HudExpandedSurface => IsDark
-        ? Brush("#0D111C", 0.97)
-        : Brush("#F8FAFC", 0.98);
+        ? Brush("#0D111C", 1.0)
+        : Brush("#F8FAFC", 1.0);
 
     public SolidBrush CardSurface => IsDark
         ? Brush("#FFFFFF", 0.055)
@@ -138,6 +138,16 @@ public sealed class HubPalette
             "#F43F5E" => Brush("#BE123C"),
             _ => Brush(hex)
         };
+    }
+
+    public static MediaColor BlendOpaque(MediaColor fg, double fgAlpha, MediaColor opaqueBg)
+    {
+        var a = Math.Clamp(fgAlpha, 0.0, 1.0);
+        var inv = 1.0 - a;
+        var r = (byte)Math.Clamp(Math.Round(fg.R * a + opaqueBg.R * inv), 0, 255);
+        var g = (byte)Math.Clamp(Math.Round(fg.G * a + opaqueBg.G * inv), 0, 255);
+        var b = (byte)Math.Clamp(Math.Round(fg.B * a + opaqueBg.B * inv), 0, 255);
+        return MediaColor.FromArgb(255, r, g, b);
     }
 
     public static MediaColor FromHex(string hex, double alpha = 1.0)

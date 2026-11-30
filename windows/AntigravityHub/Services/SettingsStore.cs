@@ -10,6 +10,7 @@ namespace AntigravityHub.Services;
 public sealed class SettingsData
 {
     public HudMode HudMode { get; set; } = HudMode.DynamicIsland;
+    public HudBannerStyle HudBannerStyle { get; set; } = HudBannerStyle.Solid;
     public AppAppearanceMode AppearanceMode { get; set; } = AppAppearanceMode.System;
     public IslandAnchor IslandAnchor { get; set; } = IslandAnchor.TopCenter;
     public SideRailEdge SideRailEdge { get; set; } = SideRailEdge.RightEdge;
@@ -59,6 +60,12 @@ public sealed class SettingsStore : INotifyPropertyChanged
     {
         get => _data.HudMode;
         set { if (_data.HudMode != value) { _data.HudMode = value; Save(); OnChanged(); } }
+    }
+
+    public HudBannerStyle HudBannerStyle
+    {
+        get => _data.HudBannerStyle;
+        set { if (_data.HudBannerStyle != value) { _data.HudBannerStyle = value; Save(); OnChanged(); } }
     }
 
     public AppAppearanceMode AppearanceMode

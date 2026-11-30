@@ -39,6 +39,11 @@ public partial class FloatingHudWindow : Window
     private double _dragStartTop;
     private (double sx, double sy) _dragScale = (1.0, 1.0);
     private bool _isApplyingPosition;
+    private string? _lastRenderSignature;
+    private double _cachedWidth;
+    private double _cachedHeight;
+
+    public int HudRenderCount { get; private set; }
 
     public FloatingHudWindow(
         HubViewModel vm,
@@ -52,12 +57,17 @@ public partial class FloatingHudWindow : Window
         _onToggleExpand = onToggleExpand;
         _onSwitchMode = onSwitchMode;
 
-        _vm.PropertyChanged += OnViewModelPropertyChanged;
         _vm.Settings.PropertyChanged += OnSettingsPropertyChanged;
 
         PreviewMouseLeftButtonDown += OnHudMouseLeftButtonDown;
         PreviewMouseMove += OnHudMouseMove;
         PreviewMouseLeftButtonUp += OnHudMouseLeftButtonUp;
+    }
+
+    protected override void OnClosed(EventArgs e)
+    {
+        _vm.Settings.PropertyChanged -= OnSettingsPropertyChanged;
+        base.OnClosed(e);
     }
 
     protected override void OnSourceInitialized(EventArgs e)
@@ -78,20 +88,10 @@ public partial class FloatingHudWindow : Window
         return IntPtr.Zero;
     }
 
-    private void OnViewModelPropertyChanged(object? sender, PropertyChangedEventArgs e)
-    {
-        if (e.PropertyName is nameof(HubViewModel.Instances)
-            or nameof(HubViewModel.RunningInstances)
-            or nameof(HubViewModel.FocusedRunningInstance)
-            or nameof(HubViewModel.HudExpanded))
-        {
-            UpdateVisibilityAndPosition();
-        }
-    }
-
     private void OnSettingsPropertyChanged(object? sender, PropertyChangedEventArgs e)
     {
         if (e.PropertyName is nameof(SettingsStore.HudMode)
+            or nameof(SettingsStore.HudBannerStyle)
             or nameof(SettingsStore.AppearanceMode)
             or nameof(SettingsStore.IslandAnchor)
             or nameof(SettingsStore.SideRailEdge)
@@ -105,14 +105,20 @@ public partial class FloatingHudWindow : Window
 
     public void RefreshVisualsAndLayout() => UpdateVisibilityAndPosition();
 
-    public void RenderPreviewToPng(string outPath, bool isDark, HudMode mode, bool expanded)
+    public void RenderPreviewToPng(
+        string outPath,
+        bool isDark,
+        HudMode mode,
+        bool expanded,
+        HudBannerStyle? bannerStyleOverride = null)
     {
         var savedExpanded = _vm.HudExpanded;
         var savedMode = _vm.Settings.HudMode;
         _vm.HudExpanded = expanded;
         var pal = new HubPalette(isDark);
+        var style = bannerStyleOverride ?? _vm.Settings.HudBannerStyle;
         var ui = mode == HudMode.DynamicIsland
-            ? BuildTopBanner(pal, _vm.RunningInstances)
+            ? BuildTopBanner(pal, _vm.RunningInstances, style)
             : BuildSidePanel(pal, _vm.RunningInstances);
         _vm.HudExpanded = savedExpanded;
         _vm.Settings.HudMode = savedMode;
@@ -145,6 +151,15 @@ public partial class FloatingHudWindow : Window
         encoder.Save(fs);
     }
 
+    public bool RenderHudIfDirty()
+    {
+        var mode = _vm.Settings.HudMode;
+        var running = _vm.RunningInstances;
+        if (mode == HudMode.Hidden || running.Count == 0)
+            return false;
+        return RenderHud(mode, running);
+    }
+
     public void UpdateVisibilityAndPosition()
     {
         if (!Dispatcher.CheckAccess())
@@ -169,12 +184,17 @@ public partial class FloatingHudWindow : Window
             return;
         }
 
-        RenderHud(mode, running);
-        RootHost.Measure(new System.Windows.Size(double.PositiveInfinity, double.PositiveInfinity));
-        var contentSize = RootHost.DesiredSize;
+        var rendered = RenderHud(mode, running);
+        if (rendered || _cachedWidth <= 0 || _cachedHeight <= 0)
+        {
+            RootHost.Measure(new System.Windows.Size(double.PositiveInfinity, double.PositiveInfinity));
+            var contentSize = RootHost.DesiredSize;
+            _cachedWidth = Math.Max(contentSize.Width, (mode == HudMode.DynamicIsland ? 380 : 244) + OuterShadowMargin * 2);
+            _cachedHeight = Math.Max(contentSize.Height, (mode == HudMode.DynamicIsland ? 44 : 200) + OuterShadowMargin * 2);
+        }
 
-        var width = Math.Max(contentSize.Width, (mode == HudMode.DynamicIsland ? 380 : 244) + OuterShadowMargin * 2);
-        var height = Math.Max(contentSize.Height, (mode == HudMode.DynamicIsland ? 44 : 200) + OuterShadowMargin * 2);
+        var width = _cachedWidth;
+        var height = _cachedHeight;
 
         Rect workArea;
         if (isFollowMode && activeWin != null)
@@ -193,7 +213,7 @@ public partial class FloatingHudWindow : Window
         var (desiredLeft, desiredTop) = ComputeDesiredPosition(mode, isFollowMode, activeWin, workArea, width, height);
         var (clampedLeft, clampedTop) = ClampPosition(desiredLeft, desiredTop, width, height, workArea, margin: 8);
 
-        if (!_isDragging)
+        if (!_isDragging && (double.IsNaN(Left) || Math.Abs(Left - clampedLeft) > 0.5 || Math.Abs(Top - clampedTop) > 0.5))
         {
             _isApplyingPosition = true;
             Left = clampedLeft;
@@ -204,8 +224,12 @@ public partial class FloatingHudWindow : Window
         if (!IsVisible)
         {
             Show();
+            Topmost = true;
         }
-        Topmost = true;
+        else if (!Topmost)
+        {
+            Topmost = true;
+        }
     }
 
     private (double left, double top) ComputeDesiredPosition(
@@ -378,19 +402,124 @@ public partial class FloatingHudWindow : Window
 
     // MARK: - Rendering (1:1 Visual Parity with FloatingHUDView.swift)
 
-    private void RenderHud(HudMode mode, IReadOnlyList<AntigravityInstanceState> running)
+    private bool RenderHud(HudMode mode, IReadOnlyList<AntigravityInstanceState> running)
     {
         var isDark = HubPalette.ResolveIsDark(_vm.Settings.AppearanceMode);
+        var bannerStyle = _vm.Settings.HudBannerStyle;
+        var sig = BuildRenderSignature(mode, isDark, bannerStyle, running);
+        if (sig == _lastRenderSignature && RootHost.Children.Count > 0)
+        {
+            return false;
+        }
+
+        _lastRenderSignature = sig;
         var pal = new HubPalette(isDark);
 
         RootHost.Children.Clear();
         UIElement content = mode == HudMode.DynamicIsland
-            ? BuildTopBanner(pal, running)
+            ? BuildTopBanner(pal, running, bannerStyle)
             : BuildSidePanel(pal, running);
         RootHost.Children.Add(content);
+        HudRenderCount++;
+        return true;
     }
 
-    private UIElement BuildTopBanner(HubPalette pal, IReadOnlyList<AntigravityInstanceState> running)
+    private string BuildRenderSignature(
+        HudMode mode,
+        bool isDark,
+        HudBannerStyle bannerStyle,
+        IReadOnlyList<AntigravityInstanceState> running)
+    {
+        var sb = new System.Text.StringBuilder(256);
+        sb.Append((int)mode).Append('|').Append(isDark ? '1' : '0').Append('|').Append((int)bannerStyle).Append('|')
+          .Append(_vm.HudExpanded ? '1' : '0').Append('|')
+          .Append((int)_vm.Settings.HudVisibilityPolicy).Append('|')
+          .Append(_vm.Settings.MaskEmailForPrivacy ? '1' : '0').Append('|')
+          .Append(running.Count);
+
+        if (mode == HudMode.DynamicIsland && !_vm.HudExpanded)
+        {
+            var active = _vm.FocusedRunningInstance ?? running[0];
+            AppendInstanceHudSignature(sb, active, includeResetText: false);
+        }
+        else
+        {
+            foreach (var inst in running)
+            {
+                AppendInstanceHudSignature(sb, inst, includeResetText: true);
+            }
+        }
+        return sb.ToString();
+    }
+
+    private void AppendInstanceHudSignature(System.Text.StringBuilder sb, AntigravityInstanceState inst, bool includeResetText)
+    {
+        var q = inst.OfficialQuota;
+        sb.Append('#').Append(inst.Id)
+          .Append('|').Append(inst.AppDisplayName)
+          .Append('|').Append(inst.IsFrontmostAntigravity ? '1' : '0')
+          .Append('|').Append(inst.AccentHex)
+          .Append('|').Append(inst.TierBadgeText)
+          .Append('|').Append(inst.DisplayEmail(_vm.Settings.MaskEmailForPrivacy) ?? string.Empty)
+          .Append('|').Append((int)q.Status)
+          .Append('|').Append(q.StatusMessage ?? string.Empty)
+          .Append('|').Append(q.PlanDisplayName ?? string.Empty)
+          .Append('|').Append(Formatters.CompactTokens(inst.Metrics.TodayTotalIO))
+          .Append('|').Append(Formatters.CompactTokens(inst.Metrics.MonthTotalIO))
+          .Append('|').Append(inst.Metrics.TodayCacheHitPercent is double hit ? (int)Math.Round(hit) : -1);
+
+        AppendBucketSignature(sb, q.Gemini5h, includeResetText);
+        AppendBucketSignature(sb, q.GeminiWeekly, includeResetText);
+        AppendBucketSignature(sb, q.ClaudeGpt5h, includeResetText);
+        AppendBucketSignature(sb, q.ClaudeGptWeekly, includeResetText);
+    }
+
+    private static void AppendBucketSignature(System.Text.StringBuilder sb, QuotaBucket? b, bool includeResetText)
+    {
+        if (b == null)
+        {
+            sb.Append("|null");
+            return;
+        }
+        sb.Append('|').Append(Formatters.QuotaPercent(b.RemainingPercent));
+        if (includeResetText) sb.Append('@').Append(b.ResetText);
+    }
+
+    public static Brush BuildTopBannerBackgroundBrush(HubPalette pal, Color accentColor, HudBannerStyle style)
+    {
+        if (style == HudBannerStyle.Solid)
+        {
+            return pal.HudSurface;
+        }
+
+        var baseColor = pal.HudSurface.Color;
+        var tintStart = HubPalette.BlendOpaque(accentColor, pal.IsDark ? 0.22 : 0.14, baseColor);
+        var grad = new LinearGradientBrush(
+            new GradientStopCollection
+            {
+                new(tintStart, 0.0),
+                new(baseColor, 0.58)
+            },
+            new WpfPoint(0, 0.5),
+            new WpfPoint(1, 0.5));
+        grad.Freeze();
+        return grad;
+    }
+
+    public static Brush BuildTopBannerBorderBrush(HubPalette pal, Color accentColor, HudBannerStyle style)
+    {
+        if (style == HudBannerStyle.Solid)
+        {
+            return pal.IsDark ? HubPalette.Brush("#334155") : HubPalette.Brush("#CBD5E1");
+        }
+
+        var borderColor = HubPalette.BlendOpaque(accentColor, pal.IsDark ? 0.58 : 0.55, pal.HudSurface.Color);
+        var b = new SolidColorBrush(borderColor);
+        b.Freeze();
+        return b;
+    }
+
+    private UIElement BuildTopBanner(HubPalette pal, IReadOnlyList<AntigravityInstanceState> running, HudBannerStyle bannerStyle)
     {
         var active = _vm.FocusedRunningInstance ?? running[0];
         var accentColor = HubPalette.FromHex(active.AccentHex);
@@ -530,11 +659,13 @@ public partial class FloatingHudWindow : Window
         {
             var loginBtn = CreateFlatButton(
                 "请先登录账号",
+                pal,
                 HubPalette.Brush("#F59E0B"),
                 Brushes.Black,
                 new CornerRadius(999),
                 new Thickness(8, 2.5, 8, 2.5),
-                () => _vm.OpenLoginForInstance(active));
+                () => _vm.OpenLoginForInstance(active),
+                tone: ButtonTone.Vibrant);
             loginBtn.Margin = new Thickness(8, 0, 0, 0);
             loginBtn.ToolTip = "该客户端尚未登录 Google 账号，点击打开客户端登录后将全自动同步";
             pillRow.Children.Add(loginBtn);
@@ -556,6 +687,7 @@ public partial class FloatingHudWindow : Window
         {
             var retryBtn = CreateFlatButton(
                 "↻ 重连额度",
+                pal,
                 pal.ControlSurface,
                 pal.TextSecondary,
                 new CornerRadius(999),
@@ -580,67 +712,67 @@ public partial class FloatingHudWindow : Window
         tokenGroup.Children.Add(CreateCompactTokenLabel(pal, "月", Formatters.CompactTokens(active.Metrics.MonthTotalIO), pal.AmberAccent, "本月 Token（自然月 1 日至今）"));
         pillRow.Children.Add(tokenGroup);
 
-        // Expand / Collapse button + running count
-        var expandContent = new StackPanel
-        {
-            Orientation = WpfOrientation.Horizontal,
-            VerticalAlignment = WpfVerticalAlignment.Center
-        };
+        // Expand / Collapse button + running count (shape-matched capsule or circle)
+        WpfButton expandBtn;
         if (running.Count > 1)
         {
-            expandContent.Children.Add(new Border
+            var multiContent = new StackPanel
             {
-                Background = pal.ControlSurface,
-                CornerRadius = new CornerRadius(999),
-                Padding = new Thickness(5, 1, 5, 1),
-                Margin = new Thickness(0, 0, 4, 0),
-                Child = new TextBlock
-                {
-                    Text = running.Count.ToString(),
-                    FontSize = 9,
-                    FontWeight = FontWeights.Bold,
-                    Foreground = pal.TextPrimary
-                }
+                Orientation = WpfOrientation.Horizontal,
+                VerticalAlignment = WpfVerticalAlignment.Center
+            };
+            multiContent.Children.Add(new TextBlock
+            {
+                Text = running.Count.ToString(),
+                FontSize = 9,
+                FontWeight = FontWeights.Bold,
+                Foreground = pal.TextPrimary,
+                Margin = new Thickness(2, 0, 4, 0),
+                VerticalAlignment = WpfVerticalAlignment.Center
             });
+            multiContent.Children.Add(new TextBlock
+            {
+                Text = _vm.HudExpanded ? "▲" : "▼",
+                FontSize = 8.5,
+                Foreground = pal.TextSecondary,
+                VerticalAlignment = WpfVerticalAlignment.Center
+            });
+            expandBtn = UiChromeHelper.CreateShapeButton(
+                multiContent,
+                pal,
+                pal.ControlSurface,
+                new CornerRadius(999),
+                new Thickness(6, 2, 6, 2),
+                _onToggleExpand,
+                ButtonTone.Neutral,
+                tooltip: "展开 2×2 官方额度详情与倒计时");
         }
-        expandContent.Children.Add(new Border
+        else
         {
-            Width = 18,
-            Height = 18,
-            CornerRadius = new CornerRadius(9),
-            Background = pal.ControlSurface,
-            Child = new TextBlock
+            var chevron = new TextBlock
             {
                 Text = _vm.HudExpanded ? "▲" : "▼",
                 FontSize = 8.5,
                 Foreground = pal.TextSecondary,
                 HorizontalAlignment = WpfHorizontalAlignment.Center,
                 VerticalAlignment = WpfVerticalAlignment.Center
-            }
-        });
-
-        var expandBtn = new WpfButton
-        {
-            Content = expandContent,
-            Background = Brushes.Transparent,
-            BorderThickness = new Thickness(0),
-            Padding = new Thickness(0),
-            Cursor = WpfCursors.Hand,
-            ToolTip = "展开 2×2 官方额度详情与倒计时"
-        };
-        expandBtn.Click += (_, _) => _onToggleExpand();
+            };
+            expandBtn = UiChromeHelper.CreateShapeButton(
+                chevron,
+                pal,
+                pal.ControlSurface,
+                new CornerRadius(9),
+                new Thickness(0),
+                _onToggleExpand,
+                ButtonTone.Neutral,
+                width: 18,
+                height: 18,
+                tooltip: "展开 2×2 官方额度详情与倒计时");
+        }
         pillRow.Children.Add(expandBtn);
 
-        var pillBg = new LinearGradientBrush(
-            new GradientStopCollection
-            {
-                new(Color.FromArgb(
-                    (byte)Math.Round((pal.IsDark ? 0.14 : 0.11) * 255),
-                    accentColor.R, accentColor.G, accentColor.B), 0.0),
-                new(pal.HudSurface.Color, 0.55)
-            },
-            new WpfPoint(0, 0.5),
-            new WpfPoint(1, 0.5));
+        var pillBg = BuildTopBannerBackgroundBrush(pal, accentColor, bannerStyle);
+        var pillBorderBrush = BuildTopBannerBorderBrush(pal, accentColor, bannerStyle);
 
         var pillBorder = new Border
         {
@@ -648,9 +780,7 @@ public partial class FloatingHudWindow : Window
             CornerRadius = new CornerRadius(18),
             Padding = new Thickness(12, 4, 10, 4),
             Background = pillBg,
-            BorderBrush = new SolidColorBrush(Color.FromArgb(
-                (byte)Math.Round((pal.IsDark ? 0.65 : 0.80) * 255),
-                accentColor.R, accentColor.G, accentColor.B)),
+            BorderBrush = pillBorderBrush,
             BorderThickness = new Thickness(1.2),
             HorizontalAlignment = WpfHorizontalAlignment.Center,
             Child = pillRow,
@@ -676,10 +806,11 @@ public partial class FloatingHudWindow : Window
 
             var switchBtn = CreateFlatButton(
                 "◫ 切侧边面板",
+                pal,
                 Brushes.Transparent,
                 pal.TextSecondary,
                 new CornerRadius(6),
-                new Thickness(4, 3, 4, 3),
+                new Thickness(6, 3, 6, 3),
                 () => _onSwitchMode(HudMode.SideRail));
             Grid.SetColumn(switchBtn, 0);
             actionGrid.Children.Add(switchBtn);
@@ -687,6 +818,7 @@ public partial class FloatingHudWindow : Window
             var isPinned = _vm.Settings.HudVisibilityPolicy == HudVisibilityPolicy.AlwaysOnTop;
             var pinPolicyBtn = CreateFlatButton(
                 isPinned ? "📌 全局置顶中" : "▣ 跟随窗口中",
+                pal,
                 isPinned
                     ? HubPalette.Brush("#F59E0B", 0.16)
                     : pal.ControlSurface,
@@ -706,10 +838,11 @@ public partial class FloatingHudWindow : Window
 
             var openCcBtn = CreateFlatButton(
                 "⚙ 打开工作台",
+                pal,
                 Brushes.Transparent,
                 pal.SkyAccent,
                 new CornerRadius(6),
-                new Thickness(4, 3, 4, 3),
+                new Thickness(6, 3, 6, 3),
                 _onOpenControlCenter);
             Grid.SetColumn(openCcBtn, 4);
             actionGrid.Children.Add(openCcBtn);
@@ -870,11 +1003,13 @@ public partial class FloatingHudWindow : Window
 
             var btn = CreateFlatButton(
                 "去登录",
+                pal,
                 HubPalette.Brush("#F59E0B"),
                 Brushes.Black,
                 new CornerRadius(5),
                 new Thickness(8, 3, 8, 3),
-                () => _vm.OpenLoginForInstance(inst));
+                () => _vm.OpenLoginForInstance(inst),
+                tone: ButtonTone.Vibrant);
             Grid.SetColumn(btn, 1);
             warnGrid.Children.Add(btn);
             rowStack.Children.Add(warnGrid);
@@ -919,10 +1054,11 @@ public partial class FloatingHudWindow : Window
         {
             var focusBtn = CreateFlatButton(
                 "切窗口 →",
+                pal,
                 Brushes.Transparent,
                 pal.SkyAccent,
-                new CornerRadius(4),
-                new Thickness(4, 1, 2, 1),
+                new CornerRadius(5),
+                new Thickness(5, 2, 5, 2),
                 () => _vm.FocusOrLaunch(inst));
             Grid.SetColumn(focusBtn, 1);
             footerGrid.Children.Add(focusBtn);
@@ -949,12 +1085,10 @@ public partial class FloatingHudWindow : Window
             Padding = new Thickness(9),
             CornerRadius = new CornerRadius(9),
             Background = inst.IsFrontmostAntigravity
-                ? new SolidColorBrush(Color.FromArgb(
-                    (byte)Math.Round((pal.IsDark ? 0.14 : 0.08) * 255),
-                    accentColor.R, accentColor.G, accentColor.B))
+                ? new SolidColorBrush(HubPalette.BlendOpaque(accentColor, pal.IsDark ? 0.16 : 0.08, pal.HudExpandedSurface.Color))
                 : pal.CardSurface,
             BorderBrush = inst.IsFrontmostAntigravity
-                ? new SolidColorBrush(Color.FromArgb(166, accentColor.R, accentColor.G, accentColor.B))
+                ? new SolidColorBrush(HubPalette.BlendOpaque(accentColor, 0.65, pal.HudExpandedSurface.Color))
                 : pal.SubtleBorder,
             BorderThickness = new Thickness(1),
             Child = rowStack
@@ -1097,20 +1231,22 @@ public partial class FloatingHudWindow : Window
 
         var toTopBtn = CreateFlatButton(
             "⬒ 切顶部横幅",
+            pal,
             Brushes.Transparent,
             pal.TextSecondary,
             new CornerRadius(6),
-            new Thickness(2, 2, 4, 2),
+            new Thickness(5, 2, 5, 2),
             () => _onSwitchMode(HudMode.DynamicIsland));
         Grid.SetColumn(toTopBtn, 0);
         bottomGrid.Children.Add(toTopBtn);
 
         var openCcBtn = CreateFlatButton(
             "⚙ 工作台",
+            pal,
             Brushes.Transparent,
             pal.SkyAccent,
             new CornerRadius(6),
-            new Thickness(4, 2, 2, 2),
+            new Thickness(5, 2, 5, 2),
             _onOpenControlCenter);
         Grid.SetColumn(openCcBtn, 2);
         bottomGrid.Children.Add(openCcBtn);
@@ -1203,16 +1339,17 @@ public partial class FloatingHudWindow : Window
 
         if (isMulti)
         {
-            var focusHeaderBtn = new WpfButton
-            {
-                Content = headerStack,
-                Background = Brushes.Transparent,
-                BorderThickness = new Thickness(0),
-                HorizontalContentAlignment = WpfHorizontalAlignment.Stretch,
-                Padding = new Thickness(0),
-                Cursor = WpfCursors.Hand
-            };
-            focusHeaderBtn.Click += (_, _) => _vm.FocusOrLaunch(inst);
+            var focusHeaderBtn = UiChromeHelper.CreateShapeButton(
+                headerStack,
+                pal,
+                Brushes.Transparent,
+                new CornerRadius(7),
+                new Thickness(4, 3, 4, 3),
+                () => _vm.FocusOrLaunch(inst),
+                ButtonTone.Neutral,
+                stretchHorizontal: true,
+                tooltip: "点击聚焦此 Antigravity 窗口");
+            focusHeaderBtn.Margin = new Thickness(-4, -3, -4, 0);
             cardStack.Children.Add(focusHeaderBtn);
         }
         else
@@ -1243,12 +1380,14 @@ public partial class FloatingHudWindow : Window
         {
             var btn = CreateFlatButton(
                 "去客户端登录 Google 账号",
+                pal,
                 HubPalette.Brush("#F59E0B"),
                 Brushes.Black,
                 new CornerRadius(6),
                 new Thickness(8, 5, 8, 5),
-                () => _vm.OpenLoginForInstance(inst));
-            btn.HorizontalAlignment = WpfHorizontalAlignment.Stretch;
+                () => _vm.OpenLoginForInstance(inst),
+                tone: ButtonTone.Vibrant,
+                stretchHorizontal: true);
             btn.Margin = new Thickness(0, 0, 0, 6);
             cardStack.Children.Add(btn);
         }
@@ -1256,12 +1395,13 @@ public partial class FloatingHudWindow : Window
         {
             var btn = CreateFlatButton(
                 "↻ 点击重试同步额度",
+                pal,
                 pal.ControlSurface,
                 pal.TextSecondary,
                 new CornerRadius(6),
                 new Thickness(8, 5, 8, 5),
-                () => _vm.RefreshOfficialQuotas(force: true));
-            btn.HorizontalAlignment = WpfHorizontalAlignment.Stretch;
+                () => _vm.RefreshOfficialQuotas(force: true),
+                stretchHorizontal: true);
             btn.Margin = new Thickness(0, 0, 0, 6);
             cardStack.Children.Add(btn);
         }
@@ -1331,14 +1471,10 @@ public partial class FloatingHudWindow : Window
             Padding = new Thickness(10),
             CornerRadius = new CornerRadius(10),
             Background = inst.IsFrontmostAntigravity
-                ? new SolidColorBrush(Color.FromArgb(
-                    (byte)Math.Round((pal.IsDark ? 0.12 : 0.06) * 255),
-                    accentColor.R, accentColor.G, accentColor.B))
+                ? new SolidColorBrush(HubPalette.BlendOpaque(accentColor, pal.IsDark ? 0.14 : 0.07, pal.HudSurface.Color))
                 : pal.InnerSurface,
             BorderBrush = inst.IsFrontmostAntigravity
-                ? new SolidColorBrush(Color.FromArgb(
-                    (byte)Math.Round((pal.IsDark ? 0.70 : 0.85) * 255),
-                    accentColor.R, accentColor.G, accentColor.B))
+                ? new SolidColorBrush(HubPalette.BlendOpaque(accentColor, pal.IsDark ? 0.70 : 0.85, pal.HudSurface.Color))
                 : pal.SubtleBorder,
             BorderThickness = new Thickness(1.2),
             Child = cardStack
@@ -1485,39 +1621,25 @@ public partial class FloatingHudWindow : Window
 
     private static WpfButton CreateFlatButton(
         string text,
+        HubPalette pal,
         Brush bg,
         Brush fg,
         CornerRadius cornerRadius,
         Thickness padding,
-        Action onClick)
-    {
-        var border = new Border
-        {
-            Background = bg,
-            CornerRadius = cornerRadius,
-            Padding = padding,
-            Child = new TextBlock
-            {
-                Text = text,
-                FontSize = 9.5,
-                FontWeight = FontWeights.SemiBold,
-                Foreground = fg,
-                HorizontalAlignment = WpfHorizontalAlignment.Center,
-                VerticalAlignment = WpfVerticalAlignment.Center
-            }
-        };
-
-        var btn = new WpfButton
-        {
-            Content = border,
-            Background = Brushes.Transparent,
-            BorderThickness = new Thickness(0),
-            Padding = new Thickness(0),
-            Cursor = WpfCursors.Hand
-        };
-        btn.Click += (_, _) => onClick();
-        return btn;
-    }
+        Action onClick,
+        ButtonTone tone = ButtonTone.Neutral,
+        bool stretchHorizontal = false) =>
+        UiChromeHelper.CreateTextButton(
+            text,
+            pal,
+            bg,
+            fg,
+            cornerRadius,
+            padding,
+            onClick,
+            fontSize: 9.5,
+            tone: tone,
+            stretchHorizontal: stretchHorizontal);
 
     private static DropShadowEffect CreateCardShadow(HubPalette pal) => new()
     {
