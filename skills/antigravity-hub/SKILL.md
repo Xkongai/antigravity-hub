@@ -6,7 +6,7 @@ description: macOS 原生 Google Antigravity 旗舰控制中心、悬浮额度�
 # Antigravity Hub — macOS 官方额度工作台、零额度交接与 N 账号多开套件
 
 > 出品：**小孔的AI奇异点**（抖音同名） · 开源仓库：`https://github.com/Xkongai/antigravity-hub`  
-> 支持平台：**macOS 14.0+（Apple Silicon & Intel 原生编译）** · 零遥测 · 纯本地运行 · 不修改官方 `Antigravity.app` 本体
+> 支持平台：**macOS 14.0+（SwiftUI 原生）** & **Windows 10/11（.NET 8 WPF 原生单文件 `.exe`）** · 零遥测 · 纯本地运行 · 不修改官方 Antigravity 本体
 
 ---
 

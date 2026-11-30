@@ -1,0 +1,72 @@
+name: Build Windows V1.5
+
+on:
+  push:
+    branches:
+      - main
+      - "feat/windows*"
+    tags:
+      - "v*"
+  pull_request:
+    paths:
+      - "windows/**"
+      - "assets/**"
+      - ".github/workflows/build-windows.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build-windows:
+    runs-on: windows-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup .NET 8 SDK
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: "8.0.x"
+
+      - name: Build solution
+        run: dotnet build windows/AntigravityHub.sln -c Release
+
+      - name: Publish single-file self-contained binaries
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path windows/release-out | Out-Null
+          dotnet publish windows/AntigravityHub/AntigravityHub.csproj `
+            -c Release -r win-x64 --self-contained true `
+            -p:PublishSingleFile=true -p:IncludeNativeLibrariesForSelfExtract=true -p:DebugType=none `
+            -o windows/release-out
+          dotnet publish windows/AntigravityRouter/AntigravityRouter.csproj `
+            -c Release -r win-x64 --self-contained true `
+            -p:PublishSingleFile=true -p:IncludeNativeLibrariesForSelfExtract=true -p:DebugType=none `
+            -o windows/release-out
+          Remove-Item windows/release-out/*.runtimeconfig.json -ErrorAction SilentlyContinue
+          Remove-Item windows/release-out/*.pdb -ErrorAction SilentlyContinue
+
+      - name: Package zip and checksum
+        shell: pwsh
+        run: |
+          Compress-Archive -Path windows/release-out/AntigravityHub.exe, windows/release-out/AntigravityRouter.exe -DestinationPath AntigravityHub-win-x64.zip -Force
+          $hash = (Get-FileHash AntigravityHub-win-x64.zip -Algorithm SHA256).Hash
+          "$hash  AntigravityHub-win-x64.zip" | Out-File -Encoding ascii AntigravityHub-win-x64.zip.sha256
+          Get-ChildItem AntigravityHub-win-x64.zip*
+
+      - name: Upload build artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: AntigravityHub-win-x64
+          path: |
+            AntigravityHub-win-x64.zip
+            AntigravityHub-win-x64.zip.sha256
+
+      - name: Attach to GitHub Release on tag
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: |
+            AntigravityHub-win-x64.zip
+            AntigravityHub-win-x64.zip.sha256

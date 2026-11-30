@@ -8,13 +8,13 @@
 
 # Antigravity Hub
 
-**Native macOS Quota Cockpit · Floating HUD · Zero-Quota Lossless Handover · N-Account Sandbox Manager for Google Antigravity**
+**Native macOS & Windows Quota Cockpit · Floating HUD · Zero-Quota Lossless Handover · N-Account Sandbox Manager for Google Antigravity**
 
 [![Platform: macOS 14+](https://img.shields.io/badge/macOS-14.0%2B%20Native%20SwiftUI-0F172A?style=for-the-badge&logo=apple&logoColor=white)](https://github.com/Xkongai/antigravity-hub)
+[![Platform: Windows 10/11](https://img.shields.io/badge/Windows-10%2F11%20Native%20WPF%20(.NET%208)-0284C7?style=for-the-badge&logo=windows&logoColor=white)](#windows-v15-native-single-file-exe)
 [![Zero Telemetry](https://img.shields.io/badge/Privacy-100%25%20Local%20%26%20Zero%20Telemetry-16A34A?style=for-the-badge&logo=shield&logoColor=white)](#security--privacy)
 [![License: MIT](https://img.shields.io/badge/License-MIT-6366F1?style=for-the-badge)](./LICENSE)
 [![Sponsor on Afdian](https://img.shields.io/badge/Sponsor-Buy%20Me%20a%20Milk%20Tea-946CE6?style=for-the-badge)](https://afdian.com/a/XkongAi)
-[![Windows Roadmap](https://img.shields.io/badge/Windows-V1.5%20Roadmap-0284C7?style=for-the-badge&logo=windows&logoColor=white)](#roadmap--faq)
 
 [简体中文](./README.md) · **English**
 
@@ -93,6 +93,21 @@ bash scripts/uninstall-instance.sh --id pro2 --name "Antigravity Pro 2"
 
 ---
 
+## Windows V1.5 (Native Single-File `.exe`)
+
+Built with **C# WPF (.NET 8)** under `windows/` with full feature parity: PerMonitorV2 DPI awareness, non-activating floating HUD (`WS_EX_NOACTIVATE`), system tray integration, slide-in low-quota alerts, 2x PNG report card export, zero-quota handover, `--user-data-dir` multi-account sandboxes, and user-level (`HKCU`) Smart OAuth URL routing without Administrator privileges.
+
+```powershell
+git clone https://github.com/Xkongai/antigravity-hub.git
+cd antigravity-hub
+
+# Publish self-contained single-file binaries to windows/dist/
+dotnet publish windows/AntigravityHub/AntigravityHub.csproj -c Release -r win-x64 --self-contained true -p:PublishSingleFile=true -p:IncludeNativeLibrariesForSelfExtract=true -o windows/dist
+dotnet publish windows/AntigravityRouter/AntigravityRouter.csproj -c Release -r win-x64 --self-contained true -p:PublishSingleFile=true -p:IncludeNativeLibrariesForSelfExtract=true -o windows/dist
+```
+
+---
+
 ## Security & Privacy
 
 - **100% Local, Zero Telemetry**: Never transmits emails, transcripts, or tokens to any external server.
@@ -103,7 +118,7 @@ bash scripts/uninstall-instance.sh --id pro2 --name "Antigravity Pro 2"
 
 ## Roadmap, Sponsor & FAQ
 
-- **Windows Support**: Planned for **V1.5** (cross-platform floating HUD + isolated user-data-dir launchers + official `agy` CLI sync).
+- **Windows Support**: **Now available in V1.5!** Native C# WPF (.NET 8) single-file executables (`windows/`), automated via `.github/workflows/build-windows.yml`.
 - **Support the Author**: If **Antigravity Hub** saves you time and quota every day, please consider giving a **⭐ Star** or buying the creator a milk tea on **[Afdian (`afdian.com/a/XkongAi`)](https://afdian.com/a/XkongAi)**!
 
 <div align="center">

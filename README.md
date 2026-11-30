@@ -8,13 +8,13 @@
 
 # Antigravity Hub
 
-**macOS 原生 Google Antigravity 官方额度工作台 · 悬浮监控条 · 零额度无损交接 · N 账号沙盒隔离多开**
+**macOS & Windows 原生 Google Antigravity 官方额度工作台 · 悬浮监控条 · 零额度无损交接 · N 账号沙盒隔离多开**
 
 [![Platform: macOS 14+](https://img.shields.io/badge/macOS-14.0%2B%20Native%20SwiftUI-0F172A?style=for-the-badge&logo=apple&logoColor=white)](https://github.com/Xkongai/antigravity-hub)
+[![Platform: Windows 10/11](https://img.shields.io/badge/Windows-10%2F11%20Native%20WPF%20(.NET%208)-0284C7?style=for-the-badge&logo=windows&logoColor=white)](#windows-版快速安装与构建v15-原生单文件-exe)
 [![Zero Telemetry](https://img.shields.io/badge/Privacy-100%25%20Local%20%26%20Zero%20Telemetry-16A34A?style=for-the-badge&logo=shield&logoColor=white)](#安全与隐私承诺)
 [![License: MIT](https://img.shields.io/badge/License-MIT-6366F1?style=for-the-badge)](./LICENSE)
 [![爱发电赞赏](https://img.shields.io/badge/爱发电-请小孔喝杯奶茶-946CE6?style=for-the-badge)](https://afdian.com/a/XkongAi)
-[![Windows Roadmap](https://img.shields.io/badge/Windows-V1.5%20Roadmap-0284C7?style=for-the-badge&logo=windows&logoColor=white)](#路线图与常见问题-faq)
 
 **简体中文** · [English](./README.en.md)
 
@@ -163,6 +163,32 @@ bash scripts/uninstall-instance.sh --id pro2 --name "Antigravity Pro 2"  # 移�
 
 ---
 
+## Windows 版快速安装与构建（V1.5 原生单文件 `.exe`）
+
+> 位于仓库 `windows/` 目录，采用 **C# WPF（.NET 8）原生单文件架构**，零 Chromium 体积负担、支持 PerMonitorV2 高 DPI、无焦点置顶悬浮窗（`WS_EX_NOACTIVATE`）、系统托盘、右上角滑入式低额度预警、2x AI 算力战报、零额度交接、Windows 沙盒多开隔离及用户级 `HKCU` 智能 OAuth 回调路由（免管理员权限）。
+
+### 方式一：直接下载发布包运行（免安装 .NET 环境）
+
+1. 前往 GitHub Releases（或 Actions 构建产物）下载 `AntigravityHub-win-x64.zip` 解压到任意目录；
+2. 保持 `AntigravityHub.exe` 与 `AntigravityRouter.exe` 位于同一目录，双击运行 **`AntigravityHub.exe`** 即可常驻系统托盘；
+3. 如使用官方额度同步，请确保已安装新版 `agy` CLI（可在终端运行 `agy update` 升级至 `1.5.x+`）。
+
+### 方式二：源码构建原生单文件 `.exe`（Windows 10 / 11 + .NET 8 SDK）
+
+```powershell
+git clone https://github.com/Xkongai/antigravity-hub.git
+cd antigravity-hub
+
+# 发布自包含单文件 AntigravityHub.exe 与 AntigravityRouter.exe 到 windows/dist/
+dotnet publish windows/AntigravityHub/AntigravityHub.csproj -c Release -r win-x64 --self-contained true -p:PublishSingleFile=true -p:IncludeNativeLibrariesForSelfExtract=true -o windows/dist
+dotnet publish windows/AntigravityRouter/AntigravityRouter.csproj -c Release -r win-x64 --self-contained true -p:PublishSingleFile=true -p:IncludeNativeLibrariesForSelfExtract=true -o windows/dist
+
+# 可选：命令行一键健康自检
+.\windows\dist\AntigravityHub.exe --cli-report
+```
+
+---
+
 ## 安全与隐私承诺
 
 1. **100% 纯本地运行、零网络遥测**：除调用官方本地 `agy` CLI 同步你自己的额度外，本工具不连接任何第三方服务器，不收集、不上传任何账号邮箱、对话内容或 Token 记录。
@@ -175,7 +201,7 @@ bash scripts/uninstall-instance.sh --id pro2 --name "Antigravity Pro 2"  # 移�
 ## 路线图与常见问题 (FAQ)
 
 - **Q：Windows 可以用吗？**  
-  A：当前 V1.0 为 **macOS 原生 SwiftUI 版**；**Windows 跨平台版已列入 V1.5 重点开发路线图**，欢迎在 Issues 留言反馈需求！
+  A：**已经正式支持！** V1.5 已上线 **Windows 10/11 原生 WPF（.NET 8）单文件版**（源码位于 `windows/`），完整支持顶部横幅 2×2 倒计时、侧边面板、三态主题、右上角滑入预警、本月 AI 算力战报 PNG、零额度交接、隔离多开与免管理员 `HKCU` OAuth 回调路由。
 - **Q：需要手动在终端「激活 CLI」或敲命令吗？**  
   A：**完全不需要！** Hub 通过官方 `agy --print "/usage" --output-format json` 非交互接口直接同步（0 Token 消耗），只要你的 Antigravity 客户端（含任意第 2 / 第 3 个新建隔离沙盒）已登录 Google 账号，安装打开 Hub 即全自动读取 5h / 周剩余额度与精准刷新倒计时，全程免打开终端、免英文交互。
 - **Q：项目包含 Antigravity Desktop 界面汉化补丁吗？**  

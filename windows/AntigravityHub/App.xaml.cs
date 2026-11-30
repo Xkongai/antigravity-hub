@@ -1,0 +1,515 @@
+using System.Drawing;
+using System.Drawing.Drawing2D;
+using System.IO;
+using System.Text;
+using System.Windows;
+using AntigravityHub.Models;
+using AntigravityHub.Services;
+using AntigravityHub.ViewModels;
+using AntigravityHub.Views;
+using Microsoft.Win32;
+using Forms = System.Windows.Forms;
+
+namespace AntigravityHub;
+
+public partial class App : System.Windows.Application
+{
+    private Mutex? _singleInstanceMutex;
+    private Forms.NotifyIcon? _trayIcon;
+    private Icon? _trayBitmapIcon;
+    private HubViewModel? _vm;
+    private FloatingHudWindow? _hudWindow;
+    private ControlCenterWindow? _controlCenterWindow;
+
+    private Forms.ToolStripMenuItem? _statusMenuItem;
+    private Forms.ToolStripMenuItem? _modeIslandItem;
+    private Forms.ToolStripMenuItem? _modeSideItem;
+    private Forms.ToolStripMenuItem? _modeHiddenItem;
+    private Forms.ToolStripMenuItem? _policyFollowItem;
+    private Forms.ToolStripMenuItem? _policyTopItem;
+    private Forms.ToolStripMenuItem? _themeSystemItem;
+    private Forms.ToolStripMenuItem? _themeDarkItem;
+    private Forms.ToolStripMenuItem? _themeLightItem;
+
+    protected override void OnStartup(StartupEventArgs e)
+    {
+        if (e.Args.Any(a => string.Equals(a, "--cli-report", StringComparison.OrdinalIgnoreCase)))
+        {
+            AttachStdoutIfNeeded();
+            HubDiagnostics.RunCliReport();
+            Environment.Exit(0);
+            return;
+        }
+
+        if (e.Args.Any(a => string.Equals(a, "--self-test", StringComparison.OrdinalIgnoreCase)))
+        {
+            AttachStdoutIfNeeded();
+            var exitCode = RunSelfTests();
+            Environment.Exit(exitCode);
+            return;
+        }
+
+        if (e.Args.Any(a => string.Equals(a, "--sandbox-smoke-test", StringComparison.OrdinalIgnoreCase)))
+        {
+            AttachStdoutIfNeeded();
+            var exitCode = RunSandboxSmokeTest();
+            Environment.Exit(exitCode);
+            return;
+        }
+
+        var renderIdx = Array.FindIndex(e.Args, a => string.Equals(a, "--render-demo-assets", StringComparison.OrdinalIgnoreCase));
+        if (renderIdx >= 0 && renderIdx + 1 < e.Args.Length)
+        {
+            AttachStdoutIfNeeded();
+            RenderDemoAssets(e.Args[renderIdx + 1]);
+            Environment.Exit(0);
+            return;
+        }
+
+        _singleInstanceMutex = new Mutex(true, @"Local\AntigravityHub_SingleInstance_Mutex", out var createdNew);
+        if (!createdNew)
+        {
+            Shutdown(0);
+            return;
+        }
+
+        base.OnStartup(e);
+
+        _vm = new HubViewModel();
+        _controlCenterWindow = new ControlCenterWindow(_vm, onQuit: () => Shutdown(0));
+        _hudWindow = new FloatingHudWindow(
+            _vm,
+            onOpenControlCenter: ToggleOrShowControlCenter,
+            onToggleExpand: () => _vm.HudExpanded = !_vm.HudExpanded,
+            onSwitchMode: newMode =>
+            {
+                _vm.HudExpanded = false;
+                _vm.Settings.HudMode = newMode;
+                _vm.NotifyHudSettingsChanged();
+            });
+
+        _vm.OnHudLayoutNeedUpdate += () => _hudWindow?.RefreshVisualsAndLayout();
+        _vm.OnTrayNeedUpdate += UpdateTrayStatusAndMenus;
+        _vm.OnOpenControlCenterRequested += ToggleOrShowControlCenter;
+
+        SetupSystemTray();
+        SystemEvents.UserPreferenceChanged += OnSystemPreferenceChanged;
+
+        _vm.StartMonitoring();
+        _hudWindow.RefreshVisualsAndLayout();
+        UpdateTrayStatusAndMenus();
+    }
+
+    private static void AttachStdoutIfNeeded()
+    {
+        if (!Console.IsOutputRedirected)
+            Win32Interop.AttachConsole(-1);
+        try { Console.OutputEncoding = Encoding.UTF8; } catch { }
+    }
+
+    private void OnSystemPreferenceChanged(object sender, UserPreferenceChangedEventArgs e)
+    {
+        if (e.Category is UserPreferenceCategory.General or UserPreferenceCategory.VisualStyle)
+        {
+            Dispatcher.BeginInvoke(() =>
+            {
+                _hudWindow?.RefreshVisualsAndLayout();
+                _controlCenterWindow?.RefreshUI();
+            });
+        }
+    }
+
+    private void SetupSystemTray()
+    {
+        _trayBitmapIcon = CreateBrandTrayIcon();
+
+        var menu = new Forms.ContextMenuStrip();
+        _statusMenuItem = new Forms.ToolStripMenuItem("Antigravity Hub · 同步中...") { Enabled = false };
+        menu.Items.Add(_statusMenuItem);
+        menu.Items.Add("打开工作台", null, (_, _) => ShowControlCenter());
+        menu.Items.Add(new Forms.ToolStripSeparator());
+
+        var modeMenu = new Forms.ToolStripMenuItem("悬浮展示样式");
+        _modeIslandItem = new Forms.ToolStripMenuItem("顶部横幅", null, (_, _) => SwitchHudMode(HudMode.DynamicIsland));
+        _modeSideItem = new Forms.ToolStripMenuItem("侧边面板", null, (_, _) => SwitchHudMode(HudMode.SideRail));
+        _modeHiddenItem = new Forms.ToolStripMenuItem("仅托盘图标", null, (_, _) => SwitchHudMode(HudMode.Hidden));
+        modeMenu.DropDownItems.AddRange([_modeIslandItem, _modeSideItem, _modeHiddenItem]);
+        menu.Items.Add(modeMenu);
+
+        var policyMenu = new Forms.ToolStripMenuItem("悬浮显示策略");
+        _policyFollowItem = new Forms.ToolStripMenuItem("跟随 Antigravity 窗口", null, (_, _) => SwitchPolicy(HudVisibilityPolicy.FollowAntigravity));
+        _policyTopItem = new Forms.ToolStripMenuItem("全局始终置顶", null, (_, _) => SwitchPolicy(HudVisibilityPolicy.AlwaysOnTop));
+        policyMenu.DropDownItems.AddRange([_policyFollowItem, _policyTopItem]);
+        menu.Items.Add(policyMenu);
+
+        var themeMenu = new Forms.ToolStripMenuItem("界面配色主题");
+        _themeSystemItem = new Forms.ToolStripMenuItem("跟随系统", null, (_, _) => SwitchAppearance(AppAppearanceMode.System));
+        _themeDarkItem = new Forms.ToolStripMenuItem("深色模式", null, (_, _) => SwitchAppearance(AppAppearanceMode.Dark));
+        _themeLightItem = new Forms.ToolStripMenuItem("浅色模式", null, (_, _) => SwitchAppearance(AppAppearanceMode.Light));
+        themeMenu.DropDownItems.AddRange([_themeSystemItem, _themeDarkItem, _themeLightItem]);
+        menu.Items.Add(themeMenu);
+
+        menu.Items.Add(new Forms.ToolStripSeparator());
+        menu.Items.Add("刷新官方额度", null, (_, _) => _ = _vm?.RefreshLocalStateAsync(forceRescanInstances: true, triggerQuotaFetch: true));
+        menu.Items.Add("重置全部位置", null, (_, _) =>
+        {
+            _vm?.Settings.ResetAllWindowPositions();
+            _controlCenterWindow?.PositionSafely();
+            _hudWindow?.RefreshVisualsAndLayout();
+        });
+        menu.Items.Add(new Forms.ToolStripSeparator());
+        menu.Items.Add("退出 Antigravity Hub", null, (_, _) => Shutdown(0));
+
+        _trayIcon = new Forms.NotifyIcon
+        {
+            Icon = _trayBitmapIcon,
+            Text = "Antigravity Hub",
+            ContextMenuStrip = menu,
+            Visible = true
+        };
+
+        _trayIcon.MouseClick += (_, args) =>
+        {
+            if (args.Button == Forms.MouseButtons.Left)
+            {
+                ToggleOrShowControlCenter();
+            }
+        };
+    }
+
+    private void SwitchHudMode(HudMode mode)
+    {
+        if (_vm == null) return;
+        _vm.HudExpanded = false;
+        _vm.Settings.HudMode = mode;
+        _vm.NotifyHudSettingsChanged();
+    }
+
+    private void SwitchPolicy(HudVisibilityPolicy policy)
+    {
+        if (_vm == null) return;
+        _vm.Settings.HudVisibilityPolicy = policy;
+        _vm.NotifyHudSettingsChanged();
+    }
+
+    private void SwitchAppearance(AppAppearanceMode mode)
+    {
+        if (_vm == null) return;
+        _vm.Settings.AppearanceMode = mode;
+        _vm.NotifyHudSettingsChanged();
+    }
+
+    private void UpdateTrayStatusAndMenus()
+    {
+        if (_vm == null || _trayIcon == null) return;
+
+        var active = _vm.FocusedRunningInstance;
+        if (_vm.Settings.ShowTrayTooltipQuota && active != null)
+        {
+            var q = active.OfficialQuota;
+            var g5 = q.Gemini5h != null ? $"G5h {Formatters.QuotaPercent(q.Gemini5h.RemainingPercent)}" : "";
+            var gw = q.GeminiWeekly != null ? $"周 {Formatters.QuotaPercent(q.GeminiWeekly.RemainingPercent)}" : "";
+            var cw = q.ClaudeGptWeekly != null ? $"C周 {Formatters.QuotaPercent(q.ClaudeGptWeekly.RemainingPercent)}" : "";
+            var parts = new[] { active.TierBadgeText, g5, gw, cw }.Where(s => !string.IsNullOrEmpty(s));
+            var text = "Antigravity Hub · " + string.Join(" ", parts);
+            _trayIcon.Text = text.Length > 63 ? text[..63] : text;
+            if (_statusMenuItem != null) _statusMenuItem.Text = text;
+        }
+        else
+        {
+            _trayIcon.Text = "Antigravity Hub";
+            if (_statusMenuItem != null) _statusMenuItem.Text = "Antigravity Hub · 等待客户端";
+        }
+
+        if (_modeIslandItem != null) _modeIslandItem.Checked = _vm.Settings.HudMode == HudMode.DynamicIsland;
+        if (_modeSideItem != null) _modeSideItem.Checked = _vm.Settings.HudMode == HudMode.SideRail;
+        if (_modeHiddenItem != null) _modeHiddenItem.Checked = _vm.Settings.HudMode == HudMode.Hidden;
+
+        if (_policyFollowItem != null) _policyFollowItem.Checked = _vm.Settings.HudVisibilityPolicy == HudVisibilityPolicy.FollowAntigravity;
+        if (_policyTopItem != null) _policyTopItem.Checked = _vm.Settings.HudVisibilityPolicy == HudVisibilityPolicy.AlwaysOnTop;
+
+        if (_themeSystemItem != null) _themeSystemItem.Checked = _vm.Settings.AppearanceMode == AppAppearanceMode.System;
+        if (_themeDarkItem != null) _themeDarkItem.Checked = _vm.Settings.AppearanceMode == AppAppearanceMode.Dark;
+        if (_themeLightItem != null) _themeLightItem.Checked = _vm.Settings.AppearanceMode == AppAppearanceMode.Light;
+    }
+
+    private void ToggleOrShowControlCenter()
+    {
+        if (_controlCenterWindow == null) return;
+        if (_controlCenterWindow.IsVisible)
+            _controlCenterWindow.Hide();
+        else
+            _controlCenterWindow.ShowAndPositionSafely();
+    }
+
+    private void ShowControlCenter() => _controlCenterWindow?.ShowAndPositionSafely();
+
+    private static int RunSelfTests()
+    {
+        Console.WriteLine("=== Antigravity Hub Windows Self-Test ===");
+        var failed = 0;
+
+        void Assert(bool cond, string label)
+        {
+            if (cond) Console.WriteLine($"[PASS] {label}");
+            else { Console.WriteLine($"[FAIL] {label}"); failed++; }
+        }
+
+        // 1. ReportCard PNG export (with embedded brand logo)
+        var vm = new HubViewModel();
+        vm.SeedDemoDataForPreviews();
+        var tempPng = Path.Combine(Path.GetTempPath(), $"ahub_selftest_report_{Guid.NewGuid():N}.png");
+        try
+        {
+            var saved = ReportCardExporter.ExportReportCard(vm, customOutputPath: tempPng, copyToClipboard: false);
+            var ok = !string.IsNullOrEmpty(saved) && File.Exists(tempPng) && new FileInfo(tempPng).Length > 30_000;
+            Assert(ok, $"ReportCardExporter 2x PNG ({(File.Exists(tempPng) ? new FileInfo(tempPng).Length : 0)} bytes)");
+        }
+        finally
+        {
+            try { if (File.Exists(tempPng)) File.Delete(tempPng); } catch { }
+        }
+
+        // 2. Zero-Quota Handover Extraction on live transcripts
+        var tracker = new ProcessTracker();
+        var liveInstances = tracker.DiscoverInstalledInstances();
+        var extractor = new HandoverExtractor();
+        var convs = extractor.DiscoverRecentConversations(liveInstances, limit: 3);
+        Assert(convs.Count > 0, $"HandoverExtractor discovered {convs.Count} conversation(s)");
+        if (convs.FirstOrDefault() is { } first)
+        {
+            var res = extractor.GenerateZeroQuotaHandover(first);
+            Assert(res != null && File.Exists(res.HandoverFilePath) && res.PastePrompt.Length > 50,
+                $"HandoverExtractor snapshot created (turns={res?.UserTurnsExtracted ?? 0}, files={res?.EditedFilesCount ?? 0})");
+            if (res != null) { try { File.Delete(res.HandoverFilePath); } catch { } }
+        }
+
+        // 3. StartupManager HKCU Run round-trip (restore original state)
+        var prevStartup = StartupManager.IsEnabled;
+        var setOn = StartupManager.SetEnabled(true);
+        var readOn = StartupManager.IsEnabled;
+        var setRestore = StartupManager.SetEnabled(prevStartup);
+        var readRestored = StartupManager.IsEnabled == prevStartup;
+        Assert(setOn && readOn && setRestore && readRestored, "StartupManager HKCU Run round-trip");
+
+        // 4. RouterManager HKCU antigravity:// round-trip (restore exact original command)
+        var routerMgr = new RouterManager();
+        var routerExe = routerMgr.ResolveRouterExePath();
+        Assert(routerExe != null && File.Exists(routerExe), $"RouterManager located AntigravityRouter.exe ({routerExe ?? "null"})");
+        if (routerExe != null)
+        {
+            using var cmdKey = Registry.CurrentUser.OpenSubKey(@"Software\Classes\antigravity\shell\open\command", writable: false);
+            var origCmd = cmdKey?.GetValue(null) as string;
+            var (actOk, _) = routerMgr.ActivateRouter();
+            var activeStatus = routerMgr.GetRouterStatus();
+            var (restOk, _) = routerMgr.RestoreOfficialHandler();
+            if (!string.IsNullOrEmpty(origCmd))
+            {
+                using var wKey = Registry.CurrentUser.CreateSubKey(@"Software\Classes\antigravity\shell\open\command", writable: true);
+                wKey?.SetValue(null, origCmd, RegistryValueKind.String);
+            }
+            Assert(actOk && activeStatus == SmartRouterStatus.Active && restOk, "RouterManager HKCU antigravity:// round-trip");
+        }
+
+        // 5. Window instantiation & ControlCenter UI build
+        var cc = new ControlCenterWindow(vm, () => { });
+        var hud = new FloatingHudWindow(vm, () => { }, () => { }, _ => { });
+        var alert = new AlertBannerWindow();
+        alert.Configure("Test", "Body", false);
+        Assert(cc != null && hud != null && alert != null, "WPF Windows (ControlCenter / FloatingHUD / AlertBanner) instantiate cleanly");
+        cc?.ForceClose();
+        hud?.Close();
+        alert?.Close();
+
+        Console.WriteLine($"Self-test finished with {failed} failure(s).");
+        return failed == 0 ? 0 : 1;
+    }
+
+    private static int RunSandboxSmokeTest()
+    {
+        Console.WriteLine("=== Antigravity Hub Windows Live Multi-Instance Sandbox Smoke Test ===");
+        var tracker = new ProcessTracker();
+        var mgr = new SandboxManager();
+        var routerMgr = new RouterManager();
+
+        var existing = tracker.DiscoverInstalledInstances();
+        var created = mgr.CreateIsolatedInstance("SmokeTest", createShortcuts: true, existing);
+        if (!created.Success)
+        {
+            Console.WriteLine($"[FAIL] CreateIsolatedInstance: {created.ErrorMessage}");
+            return 1;
+        }
+        Console.WriteLine($"[PASS] Created isolated sandbox: {created.FullAppName}");
+
+        var afterCreate = tracker.DiscoverInstalledInstances();
+        var smokeInst = afterCreate.FirstOrDefault(i => i.Id == "smoketest");
+        if (smokeInst == null || !File.Exists(smokeInst.LauncherPath))
+        {
+            Console.WriteLine("[FAIL] Sandbox not discovered or launcher missing");
+            return 1;
+        }
+        Console.WriteLine($"[PASS] Discovered sandbox '{smokeInst.AppDisplayName}' -> {smokeInst.LauncherPath}");
+
+        try
+        {
+            // Launch the isolated sandboxed Antigravity window
+            tracker.FocusOrLaunch(smokeInst);
+            Thread.Sleep(5000);
+
+            var procs = tracker.ScanRunningProcesses();
+            var primaryProc = procs.FirstOrDefault(p => p.SandboxHome == null);
+            var smokeProc = procs.FirstOrDefault(p => string.Equals(p.SandboxHome, smokeInst.HomePath, StringComparison.OrdinalIgnoreCase));
+
+            Console.WriteLine($"[INFO] Running main instances: count={procs.Count}, primaryPid={primaryProc?.Pid ?? 0}, smokePid={smokeProc?.Pid ?? 0}");
+            if (primaryProc == null || smokeProc == null || primaryProc.Pid == smokeProc.Pid)
+            {
+                Console.WriteLine("[FAIL] Expected BOTH primary and isolated sandbox Antigravity.exe instances running concurrently");
+                return 1;
+            }
+            Console.WriteLine("[PASS] Concurrent dual-instance isolation verified (distinct PIDs & --user-data-dir)");
+
+            // Check AntigravityRouter.exe --status detects both
+            var routerExe = routerMgr.ResolveRouterExePath();
+            if (!string.IsNullOrEmpty(routerExe) && File.Exists(routerExe))
+            {
+                var rPsi = new System.Diagnostics.ProcessStartInfo
+                {
+                    FileName = routerExe,
+                    Arguments = "--status",
+                    UseShellExecute = false,
+                    CreateNoWindow = true,
+                    RedirectStandardOutput = true,
+                    StandardOutputEncoding = Encoding.UTF8
+                };
+                using var rp = System.Diagnostics.Process.Start(rPsi);
+                var rOut = rp?.StandardOutput.ReadToEnd() ?? string.Empty;
+                rp?.WaitForExit(5000);
+                var seesBoth = rOut.Contains("Running instances (2)", StringComparison.OrdinalIgnoreCase)
+                            || (rOut.Contains("Primary", StringComparison.OrdinalIgnoreCase) && rOut.Contains("Smoketest", StringComparison.OrdinalIgnoreCase));
+                Console.WriteLine(seesBoth ? "[PASS] AntigravityRouter --status detected both instances" : $"[FAIL] Router output:\n{rOut}");
+                if (!seesBoth) return 1;
+            }
+
+            // Stop ONLY the smokeTest process tree (never touch primary!)
+            try
+            {
+                using var sp = System.Diagnostics.Process.GetProcessById(smokeProc.Pid);
+                sp.Kill(entireProcessTree: true);
+                sp.WaitForExit(5000);
+            }
+            catch { }
+            Thread.Sleep(1500);
+
+            // Mode 1: Remove launcher only (keep data), verify hidden from DiscoverInstalledInstances
+            var mode1Ok = mgr.RemoveSandboxInstance(smokeInst, purgeData: false);
+            var afterMode1 = tracker.DiscoverInstalledInstances();
+            var hiddenAfterMode1 = afterMode1.All(i => i.Id != "smoketest") && Directory.Exists(smokeInst.HomePath);
+            if (!mode1Ok || !hiddenAfterMode1)
+            {
+                Console.WriteLine("[FAIL] Mode 1 uninstall (keep data) verification failed");
+                return 1;
+            }
+            Console.WriteLine("[PASS] Mode 1 uninstall removed shortcuts/launcher and hid orphan sandbox while keeping data");
+
+            // Mode 2: Purge sandbox directory completely
+            var mode2Ok = mgr.RemoveSandboxInstance(smokeInst, purgeData: true);
+            if (!mode2Ok || Directory.Exists(smokeInst.HomePath))
+            {
+                Console.WriteLine("[FAIL] Mode 2 uninstall (purge data) failed");
+                return 1;
+            }
+            Console.WriteLine("[PASS] Mode 2 uninstall completely purged sandbox directory");
+            return 0;
+        }
+        finally
+        {
+            // Safety cleanup in case any smoketest process or dir remained
+            foreach (var p in tracker.ScanRunningProcesses().Where(x => string.Equals(x.SandboxHome, smokeInst.HomePath, StringComparison.OrdinalIgnoreCase)))
+            {
+                try { System.Diagnostics.Process.GetProcessById(p.Pid).Kill(entireProcessTree: true); } catch { }
+            }
+            Thread.Sleep(500);
+            mgr.RemoveSandboxInstance(smokeInst, purgeData: true);
+        }
+    }
+
+    private static void RenderDemoAssets(string outDir)
+    {
+        Directory.CreateDirectory(outDir);
+        var vm = new HubViewModel();
+        vm.SeedDemoDataForPreviews();
+
+        var cc = new ControlCenterWindow(vm, () => { });
+        cc.RenderPreviewToPng(Path.Combine(outDir, "preview-control-center-dark.png"), isDark: true, tabIndex: 0);
+        cc.RenderPreviewToPng(Path.Combine(outDir, "preview-control-center-light.png"), isDark: false, tabIndex: 0);
+        cc.RenderPreviewToPng(Path.Combine(outDir, "preview-settings-light.png"), isDark: false, tabIndex: 1);
+        cc.RenderPreviewToPng(Path.Combine(outDir, "preview-modules-light.png"), isDark: false, tabIndex: 2);
+
+        var hud = new FloatingHudWindow(vm, () => { }, () => { }, _ => { });
+        hud.RenderPreviewToPng(Path.Combine(outDir, "preview-top-banner-light.png"), isDark: false, HudMode.DynamicIsland, expanded: false);
+        hud.RenderPreviewToPng(Path.Combine(outDir, "preview-top-banner-expanded-dark.png"), isDark: true, HudMode.DynamicIsland, expanded: true);
+        hud.RenderPreviewToPng(Path.Combine(outDir, "preview-side-panel-light.png"), isDark: false, HudMode.SideRail, expanded: false);
+
+        ReportCardExporter.ExportReportCard(vm, Path.Combine(outDir, "preview-report-card.png"), copyToClipboard: false);
+        Console.WriteLine($"Rendered Windows preview assets to: {outDir}");
+    }
+
+    private static Icon CreateBrandTrayIcon()
+    {
+        using var bmp = new Bitmap(32, 32);
+        using (var g = Graphics.FromImage(bmp))
+        {
+            g.SmoothingMode = SmoothingMode.AntiAlias;
+            g.Clear(Color.Transparent);
+
+            using var bgBrush = new LinearGradientBrush(
+                new Rectangle(2, 2, 28, 28),
+                Color.FromArgb(255, 56, 189, 248),
+                Color.FromArgb(255, 245, 158, 11),
+                45f);
+            using var path = CreateRoundedRect(new Rectangle(2, 2, 28, 28), 7);
+            g.FillPath(bgBrush, path);
+
+            using var pen = new Pen(Color.White, 2.2f) { LineJoin = LineJoin.Round };
+            // Three stacked horizontal chevrons representing layered Hub monitors
+            g.DrawLines(pen, new System.Drawing.Point[] { new(9, 12), new(16, 8), new(23, 12), new(16, 16), new(9, 12) });
+            g.DrawLines(pen, new System.Drawing.Point[] { new(9, 17), new(16, 21), new(23, 17) });
+            g.DrawLines(pen, new System.Drawing.Point[] { new(9, 22), new(16, 26), new(23, 22) });
+        }
+
+        var hIcon = bmp.GetHicon();
+        return Icon.FromHandle(hIcon);
+    }
+
+    private static GraphicsPath CreateRoundedRect(Rectangle bounds, int radius)
+    {
+        var path = new GraphicsPath();
+        var d = radius * 2;
+        path.AddArc(bounds.X, bounds.Y, d, d, 180, 90);
+        path.AddArc(bounds.Right - d, bounds.Y, d, d, 270, 90);
+        path.AddArc(bounds.Right - d, bounds.Bottom - d, d, d, 0, 90);
+        path.AddArc(bounds.X, bounds.Bottom - d, d, d, 90, 90);
+        path.CloseFigure();
+        return path;
+    }
+
+    protected override void OnExit(ExitEventArgs e)
+    {
+        SystemEvents.UserPreferenceChanged -= OnSystemPreferenceChanged;
+        _vm?.StopMonitoring();
+        if (_controlCenterWindow != null)
+        {
+            _controlCenterWindow.ForceClose();
+        }
+        _hudWindow?.Close();
+        if (_trayIcon != null)
+        {
+            _trayIcon.Visible = false;
+            _trayIcon.Dispose();
+        }
+        _trayBitmapIcon?.Dispose();
+        _singleInstanceMutex?.ReleaseMutex();
+        _singleInstanceMutex?.Dispose();
+        base.OnExit(e);
+    }
+}
