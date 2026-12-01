@@ -46,7 +46,7 @@ public static class StartupManager
             if (string.IsNullOrWhiteSpace(exePath) || !File.Exists(exePath))
                 return false;
 
-            key.SetValue(ValueName, $"\"{exePath}\"", RegistryValueKind.String);
+            key.SetValue(ValueName, $"\"{exePath}\" --startup-tray", RegistryValueKind.String);
             return true;
         }
         catch

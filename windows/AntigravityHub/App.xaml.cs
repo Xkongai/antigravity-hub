@@ -14,9 +14,15 @@ namespace AntigravityHub;
 
 public partial class App : System.Windows.Application
 {
+    private const string SingleInstanceMutexName = @"Local\AntigravityHub_SingleInstance_Mutex";
+    private const string ShowUiEventName = @"Local\AntigravityHub_ShowControlCenter_Event";
+
     private Mutex? _singleInstanceMutex;
     private bool _ownsSingleInstanceMutex;
+    private EventWaitHandle? _showUiEvent;
+    private CancellationTokenSource? _showUiListenerCts;
     private bool _launchedViaAntigravityBridge;
+    private bool _silentTrayStartup;
     private BundledAutoExitEvaluator? _autoExitEvaluator;
     private Forms.NotifyIcon? _trayIcon;
     private Icon? _trayBitmapIcon;
@@ -50,6 +56,10 @@ public partial class App : System.Windows.Application
         else if (e.Args.Any(a => string.Equals(a, "--launched-from-sandbox", StringComparison.OrdinalIgnoreCase)))
         {
             _launchedViaAntigravityBridge = true;
+        }
+        else if (e.Args.Any(a => string.Equals(a, "--startup-tray", StringComparison.OrdinalIgnoreCase)))
+        {
+            _silentTrayStartup = true;
         }
 
         if (e.Args.Any(a => string.Equals(a, "--install-bind", StringComparison.OrdinalIgnoreCase)))
@@ -125,15 +135,31 @@ public partial class App : System.Windows.Application
             return;
         }
 
-        _singleInstanceMutex = new Mutex(true, @"Local\AntigravityHub_SingleInstance_Mutex", out var createdNew);
+        _singleInstanceMutex = new Mutex(true, SingleInstanceMutexName, out var createdNew);
         _ownsSingleInstanceMutex = createdNew;
         if (!createdNew)
         {
+            if (!_launchedViaAntigravityBridge && !_silentTrayStartup)
+            {
+                try
+                {
+                    using var evt = EventWaitHandle.OpenExisting(ShowUiEventName);
+                    evt.Set();
+                }
+                catch
+                {
+                    // Existing instance may not expose wake handle yet
+                }
+            }
             Environment.Exit(0);
             return;
         }
 
         base.OnStartup(e);
+
+        _showUiEvent = new EventWaitHandle(false, EventResetMode.AutoReset, ShowUiEventName);
+        _showUiListenerCts = new CancellationTokenSource();
+        StartShowUiListener(_showUiEvent, _showUiListenerCts.Token);
 
         _vm = new HubViewModel();
         _autoExitEvaluator = new BundledAutoExitEvaluator(DateTimeOffset.UtcNow, _launchedViaAntigravityBridge);
@@ -183,6 +209,43 @@ public partial class App : System.Windows.Application
         _vm.StartMonitoring();
         _hudWindow.RefreshVisualsAndLayout();
         UpdateTrayStatusAndMenus();
+
+        if (!_launchedViaAntigravityBridge && !_silentTrayStartup && !_controlCenterWindow.IsVisible)
+        {
+            _controlCenterWindow.ShowAndPositionSafely();
+        }
+    }
+
+    private void StartShowUiListener(EventWaitHandle wakeEvent, CancellationToken token)
+    {
+        var thread = new Thread(() =>
+        {
+            WaitHandle[] handles = [wakeEvent, token.WaitHandle];
+            while (!token.IsCancellationRequested)
+            {
+                try
+                {
+                    var idx = WaitHandle.WaitAny(handles);
+                    if (idx == 0 && !token.IsCancellationRequested)
+                    {
+                        Dispatcher.BeginInvoke(ShowControlCenter);
+                    }
+                    else
+                    {
+                        break;
+                    }
+                }
+                catch
+                {
+                    break;
+                }
+            }
+        })
+        {
+            IsBackground = true,
+            Name = "AntigravityHub_ShowUiListener"
+        };
+        thread.Start();
     }
 
     private void EvaluateBundledAutoExit()
@@ -411,9 +474,11 @@ public partial class App : System.Windows.Application
         var prevStartup = StartupManager.IsEnabled;
         var setOn = StartupManager.SetEnabled(true);
         var readOn = StartupManager.IsEnabled;
+        var runVal = Registry.CurrentUser.OpenSubKey(@"Software\Microsoft\Windows\CurrentVersion\Run", writable: false)?.GetValue("AntigravityHub") as string;
+        var hasTrayFlag = !string.IsNullOrEmpty(runVal) && runVal.Contains("--startup-tray", StringComparison.OrdinalIgnoreCase);
         var setRestore = StartupManager.SetEnabled(prevStartup);
         var readRestored = StartupManager.IsEnabled == prevStartup;
-        Assert(setOn && readOn && setRestore && readRestored, "StartupManager HKCU Run round-trip");
+        Assert(setOn && readOn && hasTrayFlag && setRestore && readRestored, "StartupManager HKCU Run round-trip (--startup-tray)");
 
         // 4. RouterManager HKCU antigravity:// round-trip (restore exact original command)
         var routerMgr = new RouterManager();
@@ -769,6 +834,9 @@ public partial class App : System.Windows.Application
     protected override void OnExit(ExitEventArgs e)
     {
         SystemEvents.UserPreferenceChanged -= OnSystemPreferenceChanged;
+        _showUiListenerCts?.Cancel();
+        _showUiListenerCts?.Dispose();
+        _showUiEvent?.Dispose();
         _vm?.StopMonitoring();
         if (_controlCenterWindow != null)
         {
