@@ -426,10 +426,17 @@ public sealed class HubViewModel : INotifyPropertyChanged
 
         try
         {
-            var snap = await Task.Run(() => _quotaFetcher.FetchOfficialQuota(homePath, appDataPath));
-
             _quotaCacheByHome.TryGetValue(homePath, out var prev);
             var diskCached = Settings.GetCachedBadge(homePath);
+            var cachedEmail = prev?.AccountEmail ?? diskCached?.AccountEmail;
+            var cachedPlan = prev?.PlanDisplayName ?? diskCached?.PlanDisplayName;
+            var diskEmail = _quotaFetcher.TryReadEmailFromAppStorage(homePath, appDataPath);
+            var accountSwitched = !string.IsNullOrWhiteSpace(diskEmail)
+                                  && !string.IsNullOrWhiteSpace(cachedEmail)
+                                  && !string.Equals(diskEmail, cachedEmail, StringComparison.OrdinalIgnoreCase);
+            var needMetadata = accountSwitched || string.IsNullOrWhiteSpace(cachedPlan);
+
+            var snap = await Task.Run(() => _quotaFetcher.FetchOfficialQuota(homePath, appDataPath, needMetadata));
             var merged = snap;
 
             switch (merged.Status)
@@ -1033,7 +1040,7 @@ public static class HubDiagnostics
 
             if (isRunning)
             {
-                var q = fetcher.FetchOfficialQuota(inst.HomePath, inst.AppDataPath);
+                var q = fetcher.FetchOfficialQuota(inst.HomePath, inst.AppDataPath, needMetadata: true);
                 Console.WriteLine($"   Official Status: {q.Status}" +
                     (string.IsNullOrEmpty(q.StatusMessage) ? "" : $" ({q.StatusMessage})"));
                 var maskedEmail = !string.IsNullOrEmpty(q.AccountEmail) ? Formatters.MaskEmail(q.AccountEmail) : "N/A";

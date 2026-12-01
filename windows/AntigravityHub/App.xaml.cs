@@ -135,6 +135,16 @@ public partial class App : System.Windows.Application
             return;
         }
 
+        var peekIdx = Array.FindIndex(e.Args, a => string.Equals(a, "--peek-banner", StringComparison.OrdinalIgnoreCase));
+        if (peekIdx >= 0 && peekIdx + 1 < e.Args.Length)
+        {
+            var (email, plan) = new OfficialQuotaFetcher().PeekAccountBannerDirect(e.Args[peekIdx + 1]);
+            Console.OutputEncoding = System.Text.Encoding.UTF8;
+            Console.WriteLine(System.Text.Json.JsonSerializer.Serialize(new { email, plan }));
+            Environment.Exit(0);
+            return;
+        }
+
         _singleInstanceMutex = new Mutex(true, SingleInstanceMutexName, out var createdNew);
         _ownsSingleInstanceMutex = createdNew;
         if (!createdNew)
@@ -651,6 +661,21 @@ public partial class App : System.Windows.Application
         var e6 = eval.ShouldExitNow(t0 + TimeSpan.FromSeconds(34), HubRunMode.BundledWithAntigravity, 0, false); // 9s >= 8s grace -> Exit!
         var e7 = !eval.ShouldExitNow(t0 + TimeSpan.FromSeconds(35), HubRunMode.BundledWithAntigravity, 1, false); // Relaunched -> reset
         Assert(e1 && e2 && e3 && e4 && e5 && e6 && e7, "BundledAutoExitEvaluator grace window & visibility state machine");
+
+        // 13. Banner metadata parser for Ultra/Pro/Plus/Team/Free
+        var (_, ultraPlan) = OfficialQuotaFetcher.ParseBannerMetadata("\x1B[36mAccount:\x1B[0m dev@example.com \x1B[33m(Google AI Ultra)\x1B[0m");
+        var (_, proPlan) = OfficialQuotaFetcher.ParseBannerMetadata("Account: dev@example.com (Google AI Pro)");
+        var (_, plusPlan) = OfficialQuotaFetcher.ParseBannerMetadata("Account: dev@example.com (Google AI Plus)");
+        var (_, teamPlan) = OfficialQuotaFetcher.ParseBannerMetadata("Account: dev@example.com (Google Workspace Standard)");
+        var (_, freePlan) = OfficialQuotaFetcher.ParseBannerMetadata("Account: dev@example.com (Free)");
+        var badgeSnap = new OfficialQuotaSnapshot { PlanDisplayName = ultraPlan };
+        var proSnap = new OfficialQuotaSnapshot { PlanDisplayName = proPlan };
+        var tierParseOk = ultraPlan == "Google AI Ultra" && badgeSnap.ShortTierBadge == "ULTRA"
+            && proPlan == "Google AI Pro" && proSnap.ShortTierBadge == "PRO"
+            && plusPlan == "Google AI Plus"
+            && teamPlan == "Google Workspace Standard"
+            && freePlan == "Free";
+        Assert(tierParseOk, "OfficialQuotaFetcher ANSI banner metadata parser (ULTRA/PRO/PLUS/TEAM/FREE)");
 
         Console.WriteLine($"Self-test finished with {failed} failure(s).");
         return failed == 0 ? 0 : 1;

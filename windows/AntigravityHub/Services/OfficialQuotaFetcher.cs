@@ -113,6 +113,7 @@ public sealed partial class OfficialQuotaFetcher
     public OfficialQuotaSnapshot FetchOfficialQuota(
         string homePath,
         string? appDataPath = null,
+        bool needMetadata = false,
         int timeoutSeconds = 20)
     {
         var agyPath = ResolveAgyBinaryPath();
@@ -143,7 +144,185 @@ public sealed partial class OfficialQuotaFetcher
         {
             snap.AccountEmail = TryReadEmailFromAppStorage(homePath, appDataPath);
         }
+
+        if (snap.Status == OfficialQuotaStatusKind.Loaded && needMetadata && IsCliOnboarded(homePath))
+        {
+            var (email, plan) = PeekAccountBannerViaConPty(agyPath, homePath, timeoutSeconds: 10.0);
+            if (!string.IsNullOrWhiteSpace(email))
+                snap.AccountEmail = email;
+            if (!string.IsNullOrWhiteSpace(plan))
+                snap.PlanDisplayName = plan;
+        }
         return snap;
+    }
+
+    public bool IsCliOnboarded(string homePath)
+    {
+        var onboardingPath = Path.Combine(homePath, ".gemini", "antigravity-cli", "cache", "onboarding.json");
+        try
+        {
+            if (File.Exists(onboardingPath))
+            {
+                using var doc = JsonDocument.Parse(File.ReadAllText(onboardingPath));
+                if (doc.RootElement.TryGetProperty("onboardingComplete", out var prop)
+                    && prop.ValueKind == JsonValueKind.True)
+                {
+                    return true;
+                }
+            }
+        }
+        catch
+        {
+            // Ignore malformed onboarding cache
+        }
+
+        var settingsPath = Path.Combine(homePath, ".gemini", "antigravity-cli", "settings.json");
+        return File.Exists(settingsPath);
+    }
+
+    /// <summary>
+    /// Directly probes <c>agy</c> inside an invisible <c>conhost.exe</c> session without delegating
+    /// to a child helper process (used by <c>--peek-banner</c>).
+    /// </summary>
+    public (string? email, string? plan) PeekAccountBannerDirect(string homePath)
+    {
+        var agyPath = ResolveAgyBinaryPath();
+        if (string.IsNullOrWhiteSpace(agyPath) || !IsCliOnboarded(homePath))
+            return (null, null);
+        return PeekAccountBannerCore(agyPath, homePath, timeoutSeconds: 10.0);
+    }
+
+    private (string? email, string? plan) PeekAccountBannerViaConPty(
+        string agyPath,
+        string homePath,
+        double timeoutSeconds)
+    {
+        // When the caller already owns an interactive console (e.g. --cli-report),
+        // delegate AttachConsole polling to a clean consoleless child process so we never detach stdout.
+        if (ConPtyRunner.HasConsoleWindow())
+            return PeekAccountBannerViaChildProcess(homePath, timeoutSeconds);
+
+        return PeekAccountBannerCore(agyPath, homePath, timeoutSeconds);
+    }
+
+    private (string? email, string? plan) PeekAccountBannerCore(
+        string agyPath,
+        string homePath,
+        double timeoutSeconds)
+    {
+        var envOverrides = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
+        {
+            ["HOME"] = homePath,
+            ["USERPROFILE"] = homePath,
+            ["TERM"] = "xterm-256color"
+        };
+        if (!string.Equals(homePath, _realHome, StringComparison.OrdinalIgnoreCase))
+        {
+            envOverrides["APPDATA"] = Path.Combine(homePath, "AppData", "Roaming");
+            envOverrides["LOCALAPPDATA"] = Path.Combine(homePath, "AppData", "Local");
+        }
+
+        var raw = ConPtyRunner.CaptureUntilMatch(
+            agyPath,
+            Directory.Exists(homePath) ? homePath : _realHome,
+            envOverrides,
+            ["Google AI", "Google Workspace", "(Free)", "Choose your color scheme"],
+            timeoutSeconds);
+
+        return ParseBannerMetadata(raw);
+    }
+
+    private static (string? email, string? plan) PeekAccountBannerViaChildProcess(
+        string homePath,
+        double timeoutSeconds)
+    {
+        try
+        {
+            var exePath = Environment.ProcessPath;
+            if (string.IsNullOrWhiteSpace(exePath) || !File.Exists(exePath))
+                return (null, null);
+
+            var psi = new ProcessStartInfo
+            {
+                FileName = exePath,
+                UseShellExecute = false,
+                RedirectStandardOutput = true,
+                RedirectStandardError = true,
+                CreateNoWindow = true,
+                StandardOutputEncoding = Encoding.UTF8
+            };
+            psi.ArgumentList.Add("--peek-banner");
+            psi.ArgumentList.Add(homePath);
+
+            using var proc = Process.Start(psi);
+            if (proc is null)
+                return (null, null);
+
+            var output = proc.StandardOutput.ReadToEnd();
+            if (!proc.WaitForExit((int)(Math.Max(2.0, timeoutSeconds + 2.0) * 1000)))
+            {
+                try { proc.Kill(entireProcessTree: true); } catch { }
+                return (null, null);
+            }
+
+            if (string.IsNullOrWhiteSpace(output))
+                return (null, null);
+
+            using var doc = JsonDocument.Parse(output.Trim());
+            var root = doc.RootElement;
+            var email = root.TryGetProperty("email", out var emEl) && emEl.ValueKind == JsonValueKind.String
+                ? emEl.GetString()
+                : null;
+            var plan = root.TryGetProperty("plan", out var plEl) && plEl.ValueKind == JsonValueKind.String
+                ? plEl.GetString()
+                : null;
+            return (email, plan);
+        }
+        catch
+        {
+            return (null, null);
+        }
+    }
+
+    internal static (string? email, string? plan) ParseBannerMetadata(string rawConPtyOutput)
+    {
+        if (string.IsNullOrEmpty(rawConPtyOutput))
+            return (null, null);
+
+        var cleaned = StripAnsi(rawConPtyOutput);
+
+        string? email = null;
+        var accMatch = BannerAccountEmailRegex().Match(cleaned);
+        if (accMatch.Success)
+            email = accMatch.Groups[1].Value.Trim();
+        else
+        {
+            var anyEmail = AnyEmailRegex().Match(cleaned);
+            if (anyEmail.Success)
+                email = anyEmail.Groups[1].Value.Trim();
+        }
+
+        string? plan = null;
+        var parenPlan = ParenPlanRegex().Match(cleaned);
+        if (parenPlan.Success)
+        {
+            plan = MultiSpaceRegex().Replace(parenPlan.Groups[1].Value, " ").Trim();
+        }
+        else
+        {
+            var barePlan = BarePlanRegex().Match(cleaned);
+            if (barePlan.Success)
+                plan = MultiSpaceRegex().Replace(barePlan.Groups[1].Value, " ").Trim();
+        }
+
+        return (email, plan);
+    }
+
+    private static string StripAnsi(string input)
+    {
+        var noSgr = AnsiSgrRegex().Replace(input, string.Empty);
+        var noOsc = AnsiOscRegex().Replace(noSgr, " ");
+        return AnsiOtherRegex().Replace(noOsc, " ");
     }
 
     public string? TryReadEmailFromAppStorage(string homePath, string? appDataPath = null)
@@ -526,6 +705,27 @@ public sealed partial class OfficialQuotaFetcher
 
     [GeneratedRegex(@"\s+")]
     private static partial Regex MultiSpaceRegex();
+
+    [GeneratedRegex(@"\x1B\[[0-9;]*m")]
+    private static partial Regex AnsiSgrRegex();
+
+    [GeneratedRegex(@"\x1B\][^\x07\x1B]*(?:\x07|\x1B\\)")]
+    private static partial Regex AnsiOscRegex();
+
+    [GeneratedRegex(@"\x1B\[[0-9;?]*[A-Za-z]|\x1B[()][A-Z0-9]|\r")]
+    private static partial Regex AnsiOtherRegex();
+
+    [GeneratedRegex(@"Account:\s*([A-Za-z0-9._%+\-]+@[A-Za-z0-9.\-]+\.[A-Za-z]{2,})")]
+    private static partial Regex BannerAccountEmailRegex();
+
+    [GeneratedRegex(@"([A-Za-z0-9._%+\-]+@[A-Za-z0-9.\-]+\.[A-Za-z]{2,})")]
+    private static partial Regex AnyEmailRegex();
+
+    [GeneratedRegex(@"\(\s*(Google AI [A-Za-z0-9 +]+|Google Workspace[^)]*|Free[^)]*)\s*\)", RegexOptions.IgnoreCase)]
+    private static partial Regex ParenPlanRegex();
+
+    [GeneratedRegex(@"\b(Google AI (?:Ultra|Pro|Plus|Free)|Google Workspace)\b", RegexOptions.IgnoreCase)]
+    private static partial Regex BarePlanRegex();
 
     private sealed class AgyPrintResponse
     {
