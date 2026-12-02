@@ -30,7 +30,7 @@ final class HubAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     private var isAdjustingCCFrame = false
 
     private let ccWidth: CGFloat = 456
-    private let ccHeight: CGFloat = 748
+    private let ccHeight: CGFloat = 788
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         setupMenuBar()
@@ -382,7 +382,9 @@ enum HubDiagnostics {
                 if let gw = q.geminiWeekly {
                     let p = Formatters.quotaPacing(bucket: gw, windowSeconds: 7 * 86400)
                     let det = p.detail.map { " [\($0)]" } ?? ""
-                    print("   Gemini Weekly:  \(gw.remainingPercent)% (\(gw.resetText)) -> \(p.summary)\(det)")
+                    let bud = p.dailyBudgetText.map { " | \($0)" } ?? ""
+                    let std = p.baselinePercent.map { " | 标准线 \(Int($0.rounded()))% (\(p.standardDeltaText ?? ""))" } ?? ""
+                    print("   Gemini Weekly:  \(gw.remainingPercent)% (\(gw.resetText)) -> \(p.summary)\(det)\(bud)\(std)")
                 }
                 if let c5 = q.claudeGpt5h {
                     let p = Formatters.quotaPacing(bucket: c5, windowSeconds: 5 * 3600)
@@ -391,7 +393,9 @@ enum HubDiagnostics {
                 if let cw = q.claudeGptWeekly {
                     let p = Formatters.quotaPacing(bucket: cw, windowSeconds: 7 * 86400)
                     let det = p.detail.map { " [\($0)]" } ?? ""
-                    print("   Claude/GPT Wk:  \(cw.remainingPercent)% (\(cw.resetText)) -> \(p.summary)\(det)")
+                    let bud = p.dailyBudgetText.map { " | \($0)" } ?? ""
+                    let std = p.baselinePercent.map { " | 标准线 \(Int($0.rounded()))% (\(p.standardDeltaText ?? ""))" } ?? ""
+                    print("   Claude/GPT Wk:  \(cw.remainingPercent)% (\(cw.resetText)) -> \(p.summary)\(det)\(bud)\(std)")
                 }
             }
         }
@@ -522,7 +526,7 @@ enum HubDiagnostics {
                 onResetPositions: {}
             )
             let hosting = NSHostingView(rootView: ccView)
-            let size = NSSize(width: 456, height: 748)
+            let size = NSSize(width: 456, height: 788)
             hosting.frame = NSRect(origin: .zero, size: size)
             let offWindow = NSWindow(contentRect: NSRect(origin: .zero, size: size), styleMask: [.borderless], backing: .buffered, defer: false)
             offWindow.appearance = (mode == .light) ? NSAppearance(named: .aqua) : NSAppearance(named: .darkAqua)

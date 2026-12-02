@@ -260,8 +260,11 @@ struct QuotaBucket: Sendable, Equatable {
 struct QuotaPacingInfo: Sendable, Equatable {
     let summary: String
     let colorHex: String
-    var detail: String? = nil          // e.g. "日均 14.2%/天" (Weekly only)
-    var baselinePercent: Double? = nil // Linear remaining-time baseline % (Weekly only)
+    var detail: String? = nil             // e.g. "实耗 14.2%/天" (Weekly actual burn rate)
+    var baselinePercent: Double? = nil    // Linear 7-day remaining-time standard line % (0...100)
+    var dailyBudgetText: String? = nil    // e.g. "剩余日均可用 15.3%/天（均摊标准 14.3%/天）"
+    var standardDeltaText: String? = nil  // e.g. "较标准 +6%" / "较标准 -72%"
+    var standardDeltaHex: String? = nil   // Semantic color for standard-line delta
 }
 
 struct CachedAccountBadge: Codable, Sendable, Equatable {
@@ -524,13 +527,19 @@ enum Formatters {
         if rem >= 99.9 || bucket.resetText.contains("随时可用") {
             return QuotaPacingInfo(
                 summary: isWeekly ? "满额待命 · 尚未消耗" : "满额待命 · 随时可用",
-                colorHex: "#22C55E"
+                colorHex: "#22C55E",
+                dailyBudgetText: isWeekly ? "剩余日均可用 14.3%/天（7日均摊标准）" : nil,
+                standardDeltaText: isWeekly ? "满额 100%" : nil,
+                standardDeltaHex: isWeekly ? "#22C55E" : nil
             )
         }
         if rem <= 0.1 {
             return QuotaPacingInfo(
                 summary: isWeekly ? "本周已耗尽 · 等待 \(bucket.resetText)" : "额度已耗尽 · 等待重置",
-                colorHex: "#F43F5E"
+                colorHex: "#F43F5E",
+                dailyBudgetText: isWeekly ? "剩余日均可用 0%/天 · 等待本周刷新" : nil,
+                standardDeltaText: isWeekly ? "已耗尽" : nil,
+                standardDeltaHex: isWeekly ? "#F43F5E" : nil
             )
         }
 
@@ -568,9 +577,39 @@ enum Formatters {
             }
         }
 
-        // Weekly window: Claude / CodexBar style burn-rate & time-to-exhaustion forecast
+        // Weekly window: Claude / CodexBar style burn-rate, ETA, 7-day standard line & safe remaining daily budget
         let used = 100.0 - rem
         let elapsedSec = max(0, windowSeconds - remSec)
+        let remDays = remSec / 86400.0
+        let standardDailyPct = 100.0 / max(1.0, windowSeconds / 86400.0) // 14.2857%/day for 7 days
+        let diffFromStandard = rem - remTimePct
+        let diffRounded = Int(diffFromStandard.rounded())
+        let standardDeltaText: String = {
+            if diffRounded > 0 { return "较标准 +\(diffRounded)%" }
+            if diffRounded < 0 { return "较标准 \(diffRounded)%" }
+            return "贴合标准线"
+        }()
+        let standardDeltaHex: String = {
+            if diffFromStandard >= 5 { return "#22C55E" }
+            if diffFromStandard >= -5 { return "#38BDF8" }
+            if diffFromStandard >= -20 { return "#F59E0B" }
+            return "#F43F5E"
+        }()
+        let dailyBudgetText: String = {
+            if remDays >= 1.0 {
+                let safePerDay = rem / remDays
+                let safeStr = String(format: "%.1f%%", safePerDay)
+                let stdStr = String(format: "%.1f%%", standardDailyPct)
+                if safePerDay < standardDailyPct - 0.5 {
+                    return "剩余日均可用 \(safeStr)/天（控在此内不提前耗尽）"
+                } else {
+                    return "剩余日均可用 \(safeStr)/天（7日均摊标准 \(stdStr)/天）"
+                }
+            } else {
+                let remHours = max(1, Int((remSec / 3600.0).rounded()))
+                return "距重置不足1天 · 余下 \(remHours)h 共可用 \(Formatters.quotaPercentPrecise(rem))"
+            }
+        }()
 
         // Guard against "Reset Burst" false alarms right after a weekly cycle resets (< 30m elapsed)
         if elapsedSec < 1800 {
@@ -578,13 +617,19 @@ enum Formatters {
                 return QuotaPacingInfo(
                     summary: "新周期刚启动 · 消耗极低",
                     colorHex: "#22C55E",
-                    baselinePercent: remTimePct
+                    baselinePercent: remTimePct,
+                    dailyBudgetText: dailyBudgetText,
+                    standardDeltaText: standardDeltaText,
+                    standardDeltaHex: standardDeltaHex
                 )
             }
             return QuotaPacingInfo(
                 summary: "新周期刚启动 · 累计使用 30m 后测算预计用完时间",
                 colorHex: "#38BDF8",
-                baselinePercent: remTimePct
+                baselinePercent: remTimePct,
+                dailyBudgetText: dailyBudgetText,
+                standardDeltaText: standardDeltaText,
+                standardDeltaHex: standardDeltaHex
             )
         }
 
@@ -592,16 +637,19 @@ enum Formatters {
             return QuotaPacingInfo(
                 summary: "按当前进度 >30天 用完 · 轻松撑到重置",
                 colorHex: "#22C55E",
-                detail: "日均 <0.5%/天",
-                baselinePercent: remTimePct
+                detail: "实耗 <0.5%/天",
+                baselinePercent: remTimePct,
+                dailyBudgetText: dailyBudgetText,
+                standardDeltaText: standardDeltaText,
+                standardDeltaHex: standardDeltaHex
             )
         }
 
         let burnRatePerSec = used / elapsedSec
         let burnRatePerDay = burnRatePerSec * 86400.0
         let rateChip = burnRatePerDay >= 100
-            ? String(format: "日均 %.0f%%/天", burnRatePerDay)
-            : String(format: "日均 %.1f%%/天", burnRatePerDay)
+            ? String(format: "实耗 %.0f%%/天", burnRatePerDay)
+            : String(format: "实耗 %.1f%%/天", burnRatePerDay)
 
         let runoutSec = rem / burnRatePerSec
         let etaStr = formatRunoutDuration(runoutSec)
@@ -615,7 +663,10 @@ enum Formatters {
                 summary: "按当前进度预计 \(etaStr) 后用完（约\(etaClock) · 早于重置）",
                 colorHex: isUrgent ? "#F43F5E" : "#F59E0B",
                 detail: rateChip,
-                baselinePercent: remTimePct
+                baselinePercent: remTimePct,
+                dailyBudgetText: dailyBudgetText,
+                standardDeltaText: standardDeltaText,
+                standardDeltaHex: standardDeltaHex
             )
         } else if runoutSec < remSec * 1.35 {
             // Tight / on-pace -> lasts until reset with slim margin
@@ -623,7 +674,10 @@ enum Formatters {
                 summary: "按当前进度预计 \(etaStr) 后用完 · 刚好撑到重置",
                 colorHex: "#38BDF8",
                 detail: rateChip,
-                baselinePercent: remTimePct
+                baselinePercent: remTimePct,
+                dailyBudgetText: dailyBudgetText,
+                standardDeltaText: standardDeltaText,
+                standardDeltaHex: standardDeltaHex
             )
         } else {
             // Comfortable surplus -> lasts well past weekly reset
@@ -636,7 +690,10 @@ enum Formatters {
                 summary: "\(lead) · 撑到重置（预计剩 \(remAtResetInt)%）",
                 colorHex: "#22C55E",
                 detail: rateChip,
-                baselinePercent: remTimePct
+                baselinePercent: remTimePct,
+                dailyBudgetText: dailyBudgetText,
+                standardDeltaText: standardDeltaText,
+                standardDeltaHex: standardDeltaHex
             )
         }
     }

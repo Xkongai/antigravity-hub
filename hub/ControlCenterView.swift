@@ -59,7 +59,7 @@ struct ControlCenterView: View {
                 Divider().opacity(pal.dividerOpacity)
                 footerBar
             }
-            .frame(width: 456, height: 748)
+            .frame(width: 456, height: 788)
             .background(
                 LinearGradient(
                     colors: pal.windowGradient,
@@ -637,13 +637,23 @@ struct ControlCenterView: View {
         let barColor = pal.quotaColor(remainingPct: bucket.remainingPercent)
         let frac = max(0, min(1, bucket.remainingPercent / 100.0))
         let pacing = Formatters.quotaPacing(bucket: bucket, windowSeconds: windowSeconds)
+        let isWeekly = windowSeconds >= 86400
 
         return VStack(alignment: .leading, spacing: 3.5) {
-            HStack {
+            HStack(spacing: 6) {
                 Text("\(title) 剩余 \(Formatters.quotaPercentPrecise(bucket.remainingPercent))")
                     .font(.system(size: 11.5, weight: .semibold).monospacedDigit())
                     .foregroundColor(pal.textPrimary)
                 Spacer()
+                if isWeekly, let baseline = pacing.baselinePercent {
+                    Text("标准线 \(Int(baseline.rounded()))%")
+                        .font(.system(size: 9.5, weight: .semibold).monospacedDigit())
+                        .foregroundColor(pal.isDark ? Color.white.opacity(0.75) : pal.textSecondary)
+                        .padding(.horizontal, 5)
+                        .padding(.vertical, 1)
+                        .background(pal.controlSurface)
+                        .clipShape(RoundedRectangle(cornerRadius: 4))
+                }
                 Text(bucket.resetText)
                     .font(.system(size: 10).monospacedDigit())
                     .foregroundColor(pal.textMuted)
@@ -653,29 +663,50 @@ struct ControlCenterView: View {
                 ZStack(alignment: .leading) {
                     Capsule()
                         .fill(pal.barTrack)
-                        .frame(height: 6)
+                        .frame(height: isWeekly ? 7 : 6)
+
                     Capsule()
                         .fill(barColor)
-                        .frame(width: max(frac > 0 ? 6 : 0, geo.size.width * CGFloat(frac)), height: 6)
-                    if let baseline = pacing.baselinePercent, baseline > 2, baseline < 98 {
-                        let tickX = max(2, min(geo.size.width - 2, geo.size.width * CGFloat(baseline / 100.0)))
-                        RoundedRectangle(cornerRadius: 1)
-                            .fill(pal.isDark ? Color.white.opacity(0.78) : Color.black.opacity(0.5))
-                            .frame(width: 2, height: 10)
-                            .offset(x: tickX - 1)
+                        .frame(width: max(frac > 0 ? 6 : 0, geo.size.width * CGFloat(frac)), height: isWeekly ? 7 : 6)
+
+                    // 7-day equal-division daily guide notches on Weekly bar (14.3% per day)
+                    if isWeekly {
+                        ForEach(1..<7, id: \.self) { dayIdx in
+                            let x = geo.size.width * CGFloat(Double(dayIdx) / 7.0)
+                            Rectangle()
+                                .fill(pal.isDark ? Color.black.opacity(0.32) : Color.white.opacity(0.55))
+                                .frame(width: 1, height: 7)
+                                .offset(x: x - 0.5)
+                        }
+                    }
+
+                    // Precision remaining-time standard line marker on Weekly bar
+                    if let baseline = pacing.baselinePercent, baseline > 1.5, baseline < 98.5 {
+                        let tickX = max(3, min(geo.size.width - 3, geo.size.width * CGFloat(baseline / 100.0)))
+                        ZStack(alignment: .top) {
+                            RoundedRectangle(cornerRadius: 1)
+                                .fill(pal.isDark ? Color.white.opacity(0.92) : Color(hex: "#0F172A").opacity(0.85))
+                                .frame(width: 2.2, height: 12)
+                                .shadow(color: pal.isDark ? Color.white.opacity(0.4) : Color.black.opacity(0.18), radius: 2)
+                            Circle()
+                                .fill(pal.isDark ? Color.white : Color(hex: "#0F172A"))
+                                .frame(width: 4.5, height: 4.5)
+                                .offset(y: -1.5)
+                        }
+                        .offset(x: tickX - 2.25)
                     }
                 }
-                .frame(height: 10, alignment: .leading)
+                .frame(height: isWeekly ? 13 : 6, alignment: .leading)
             }
-            .frame(height: 10)
-            .help(pacing.baselinePercent != nil ? "竖线刻度为本周剩余时间参考线：进度条在刻度右侧代表余量宽裕，在左侧代表消耗快于时间进度" : "")
+            .frame(height: isWeekly ? 13 : 6)
+            .help(pacing.baselinePercent != nil ? "7 段细刻度为每日 14.3% 均摊格；亮色竖针为当前剩余时间对应的 7 天平均标准线——进度条在标准线右侧代表余量宽裕，在左侧代表消耗超速" : "")
 
             HStack(spacing: 6) {
                 Text(pacing.summary)
                     .font(.system(size: 9.5, weight: .medium))
                     .foregroundColor(pal.pacingColor(for: pacing.colorHex))
                     .lineLimit(1)
-                    .minimumScaleFactor(0.86)
+                    .minimumScaleFactor(0.85)
                 if let detail = pacing.detail {
                     Spacer(minLength: 4)
                     Text(detail)
@@ -687,6 +718,30 @@ struct ControlCenterView: View {
                         .clipShape(RoundedRectangle(cornerRadius: 4))
                         .fixedSize()
                 }
+            }
+
+            if isWeekly, let dailyText = pacing.dailyBudgetText {
+                HStack(spacing: 6) {
+                    Image(systemName: "calendar.badge.clock")
+                        .font(.system(size: 8.5, weight: .semibold))
+                        .foregroundColor(pal.textMuted)
+                    Text(dailyText)
+                        .font(.system(size: 9, weight: .medium).monospacedDigit())
+                        .foregroundColor(pal.textSecondary)
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.86)
+                    Spacer(minLength: 4)
+                    if let deltaText = pacing.standardDeltaText, let deltaHex = pacing.standardDeltaHex {
+                        Text(deltaText)
+                            .font(.system(size: 8.8, weight: .bold).monospacedDigit())
+                            .foregroundColor(pal.pacingColor(for: deltaHex))
+                            .fixedSize()
+                    }
+                }
+                .padding(.horizontal, 7)
+                .padding(.vertical, 3.5)
+                .background(pal.innerSurface)
+                .clipShape(RoundedRectangle(cornerRadius: 5))
             }
         }
     }
