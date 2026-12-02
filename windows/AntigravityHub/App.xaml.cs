@@ -216,6 +216,7 @@ public partial class App : System.Windows.Application
             }
         }
 
+        SandboxManager.EnsureExistingSandboxLaunchersTriggerHub();
         _vm.StartMonitoring();
         _hudWindow.RefreshVisualsAndLayout();
         UpdateTrayStatusAndMenus();
@@ -676,6 +677,25 @@ public partial class App : System.Windows.Application
             && teamPlan == "Google Workspace Standard"
             && freePlan == "Free";
         Assert(tierParseOk, "OfficialQuotaFetcher ANSI banner metadata parser (ULTRA/PRO/PLUS/TEAM/FREE)");
+
+        // 14. Sandbox launch.cmd SSH_CONNECTION credential isolation upgrade & idempotency
+        const string legacyLaunchCmd =
+            "@echo off\r\n" +
+            "chcp 65001 >nul 2>&1\r\n" +
+            "set \"SANDBOX_HOME=%~dp0\"\r\n" +
+            "set \"USERPROFILE=%SANDBOX_HOME%\"\r\n" +
+            "set \"HOME=%SANDBOX_HOME%\"\r\n" +
+            "set \"APPDATA=%SANDBOX_HOME%\\AppData\\Roaming\"\r\n" +
+            "set \"LOCALAPPDATA=%SANDBOX_HOME%\\AppData\\Local\"\r\n" +
+            "start \"\" \"C:\\Antigravity\\Antigravity.exe\" --user-data-dir=\"%SANDBOX_HOME%\\AppData\\Roaming\\Antigravity\" %*\r\n";
+        var upgraded1 = SandboxManager.UpgradeSandboxLauncherContent(legacyLaunchCmd);
+        var upgraded2 = SandboxManager.UpgradeSandboxLauncherContent(upgraded1);
+        var idxBridge = upgraded1.IndexOf("--launched-from-sandbox", StringComparison.OrdinalIgnoreCase);
+        var idxSsh = upgraded1.IndexOf("set \"SSH_CONNECTION=127.0.0.1 1234 127.0.0.1 22\"", StringComparison.Ordinal);
+        var idxStart = upgraded1.IndexOf("start \"\" \"C:\\Antigravity", StringComparison.OrdinalIgnoreCase);
+        Assert(
+            idxBridge >= 0 && idxSsh > idxBridge && idxStart > idxSsh && upgraded1 == upgraded2,
+            "SandboxManager UpgradeSandboxLauncherContent injects SSH_CONNECTION isolation idempotently");
 
         Console.WriteLine($"Self-test finished with {failed} failure(s).");
         return failed == 0 ? 0 : 1;

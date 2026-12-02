@@ -237,6 +237,7 @@ internal static partial class Program
                 psi.Environment["HOME"] = target.SandboxHome;
                 psi.Environment["APPDATA"] = Path.Combine(target.SandboxHome, "AppData", "Roaming");
                 psi.Environment["LOCALAPPDATA"] = Path.Combine(target.SandboxHome, "AppData", "Local");
+                psi.Environment["SSH_CONNECTION"] = "127.0.0.1 1234 127.0.0.1 22";
             }
 
             try { Process.Start(psi); } catch { }

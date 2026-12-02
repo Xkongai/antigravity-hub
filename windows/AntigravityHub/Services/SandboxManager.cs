@@ -2,6 +2,7 @@ using System.Diagnostics;
 using System.IO;
 using System.Text;
 using System.Text.Json;
+using System.Text.Json.Nodes;
 using System.Text.RegularExpressions;
 using AntigravityHub.Models;
 
@@ -11,6 +12,8 @@ public sealed record SandboxCreationResult(bool Success, string? FullAppName, st
 
 public sealed partial class SandboxManager
 {
+    public const string SandboxSshIsolationEnvValue = "127.0.0.1 1234 127.0.0.1 22";
+
     private readonly string _realHome = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
     private readonly ProcessTracker _tracker = new();
 
@@ -86,6 +89,7 @@ public sealed partial class SandboxManager
                 "set \"HOME=%SANDBOX_HOME%\"\r\n" +
                 "set \"APPDATA=%SANDBOX_HOME%\\AppData\\Roaming\"\r\n" +
                 "set \"LOCALAPPDATA=%SANDBOX_HOME%\\AppData\\Local\"\r\n" +
+                $"set \"SSH_CONNECTION={SandboxSshIsolationEnvValue}\"\r\n" +
                 $"start \"\" \"{primaryExe}\" --user-data-dir=\"%SANDBOX_HOME%\\AppData\\Roaming\\Antigravity\" %*\r\n";
 
             File.WriteAllText(launchCmdPath, cmdContent, new UTF8Encoding(false));
@@ -379,12 +383,68 @@ public sealed partial class SandboxManager
         proc?.WaitForExit(6000);
     }
 
-    public static void EnsureExistingSandboxLaunchersTriggerHub()
+    internal static string UpgradeSandboxLauncherContent(string text)
     {
         const string triggerBlock =
             "set \"AHUB_REAL_LOCALAPPDATA=%LOCALAPPDATA%\"\r\n" +
             "if exist \"%AHUB_REAL_LOCALAPPDATA%\\AntigravityHub\\AntigravityHub.exe\" start \"\" \"%AHUB_REAL_LOCALAPPDATA%\\AntigravityHub\\AntigravityHub.exe\" --launched-from-sandbox\r\n";
 
+        var updated = text;
+        if (!updated.Contains("--launched-from-sandbox", StringComparison.OrdinalIgnoreCase))
+        {
+            const string chcpMarker = "chcp 65001 >nul 2>&1\r\n";
+            const string chcpMarkerLf = "chcp 65001 >nul 2>&1\n";
+            if (updated.Contains(chcpMarker, StringComparison.Ordinal))
+                updated = updated.Replace(chcpMarker, chcpMarker + triggerBlock, StringComparison.Ordinal);
+            else if (updated.Contains(chcpMarkerLf, StringComparison.Ordinal))
+                updated = updated.Replace(chcpMarkerLf, chcpMarkerLf + triggerBlock, StringComparison.Ordinal);
+            else if (updated.StartsWith("@echo off\r\n", StringComparison.OrdinalIgnoreCase))
+                updated = "@echo off\r\n" + triggerBlock + updated["@echo off\r\n".Length..];
+            else if (updated.StartsWith("@echo off\n", StringComparison.OrdinalIgnoreCase))
+                updated = "@echo off\n" + triggerBlock + updated["@echo off\n".Length..];
+            else
+                updated = triggerBlock + updated;
+        }
+
+        if (!updated.Contains("SSH_CONNECTION", StringComparison.OrdinalIgnoreCase))
+        {
+            const string sshLine = $"set \"SSH_CONNECTION={SandboxSshIsolationEnvValue}\"\r\n";
+            const string localAppDataCrLf = "set \"LOCALAPPDATA=%SANDBOX_HOME%\\AppData\\Local\"\r\n";
+            const string localAppDataLf = "set \"LOCALAPPDATA=%SANDBOX_HOME%\\AppData\\Local\"\n";
+
+            if (updated.Contains(localAppDataCrLf, StringComparison.Ordinal))
+            {
+                updated = updated.Replace(localAppDataCrLf, localAppDataCrLf + sshLine, StringComparison.Ordinal);
+            }
+            else if (updated.Contains(localAppDataLf, StringComparison.Ordinal))
+            {
+                updated = updated.Replace(localAppDataLf, localAppDataLf + sshLine, StringComparison.Ordinal);
+            }
+            else
+            {
+                var startIdx = updated.IndexOf("\r\nstart \"\"", StringComparison.OrdinalIgnoreCase);
+                if (startIdx >= 0)
+                {
+                    updated = updated.Insert(startIdx + 2, sshLine);
+                }
+                else
+                {
+                    startIdx = updated.IndexOf("\nstart \"\"", StringComparison.OrdinalIgnoreCase);
+                    if (startIdx >= 0)
+                        updated = updated.Insert(startIdx + 1, sshLine);
+                    else if (updated.StartsWith("start \"\"", StringComparison.OrdinalIgnoreCase))
+                        updated = sshLine + updated;
+                    else
+                        updated += (updated.EndsWith('\n') ? string.Empty : "\r\n") + sshLine;
+                }
+            }
+        }
+
+        return updated;
+    }
+
+    public static void EnsureExistingSandboxLaunchersTriggerHub()
+    {
         try
         {
             var realHome = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
@@ -393,27 +453,88 @@ public sealed partial class SandboxManager
                 var launchCmd = Path.Combine(dir, "launch.cmd");
                 if (!File.Exists(launchCmd)) continue;
                 var text = File.ReadAllText(launchCmd);
-                if (text.Contains("--launched-from-sandbox", StringComparison.OrdinalIgnoreCase))
-                    continue;
+                var hadSshIsolation = text.Contains("SSH_CONNECTION", StringComparison.OrdinalIgnoreCase);
 
-                string updated;
-                const string chcpMarker = "chcp 65001 >nul 2>&1\r\n";
-                const string chcpMarkerLf = "chcp 65001 >nul 2>&1\n";
-                if (text.Contains(chcpMarker, StringComparison.Ordinal))
-                    updated = text.Replace(chcpMarker, chcpMarker + triggerBlock, StringComparison.Ordinal);
-                else if (text.Contains(chcpMarkerLf, StringComparison.Ordinal))
-                    updated = text.Replace(chcpMarkerLf, chcpMarkerLf + triggerBlock, StringComparison.Ordinal);
-                else if (text.StartsWith("@echo off\r\n", StringComparison.OrdinalIgnoreCase))
-                    updated = "@echo off\r\n" + triggerBlock + text["@echo off\r\n".Length..];
-                else
-                    updated = triggerBlock + text;
+                var updated = UpgradeSandboxLauncherContent(text);
+                if (!string.Equals(updated, text, StringComparison.Ordinal))
+                {
+                    File.WriteAllText(launchCmd, updated, new UTF8Encoding(false));
+                }
 
-                File.WriteAllText(launchCmd, updated, new UTF8Encoding(false));
+                if (!hadSshIsolation)
+                {
+                    CleanLeakedPrimaryAuthState(dir, realHome);
+                }
             }
         }
         catch
         {
             // Best-effort upgrade of existing sandbox launchers
+        }
+    }
+
+    private static void CleanLeakedPrimaryAuthState(string sandboxDir, string realHome)
+    {
+        try
+        {
+            var primaryRoaming = Path.Combine(
+                Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData),
+                "Antigravity");
+            if (!Directory.Exists(primaryRoaming))
+            {
+                primaryRoaming = Path.Combine(realHome, "AppData", "Roaming", "Antigravity");
+            }
+
+            var sandboxRoaming = Path.Combine(sandboxDir, "AppData", "Roaming", "Antigravity");
+            var primaryScopePath = Path.Combine(primaryRoaming, "credential-user-scope");
+            var sandboxScopePath = Path.Combine(sandboxRoaming, "credential-user-scope");
+
+            if (!File.Exists(primaryScopePath) || !File.Exists(sandboxScopePath))
+                return;
+
+            var primaryScope = File.ReadAllText(primaryScopePath).Trim();
+            var sandboxScope = File.ReadAllText(sandboxScopePath).Trim();
+            if (string.IsNullOrEmpty(primaryScope)
+                || !string.Equals(primaryScope, sandboxScope, StringComparison.Ordinal))
+            {
+                return;
+            }
+
+            File.Delete(sandboxScopePath);
+
+            var primaryAppStoragePath = Path.Combine(primaryRoaming, "app_storage.json");
+            var sandboxAppStoragePath = Path.Combine(sandboxRoaming, "app_storage.json");
+            if (!File.Exists(primaryAppStoragePath) || !File.Exists(sandboxAppStoragePath))
+                return;
+
+            string? primaryEmail = null;
+            using (var pDoc = JsonDocument.Parse(File.ReadAllText(primaryAppStoragePath)))
+            {
+                if (pDoc.RootElement.TryGetProperty("agy.onboarding.lastLoginUsername", out var prop)
+                    && prop.ValueKind == JsonValueKind.String)
+                {
+                    primaryEmail = prop.GetString()?.Trim();
+                }
+            }
+
+            if (string.IsNullOrWhiteSpace(primaryEmail))
+                return;
+
+            var node = JsonNode.Parse(File.ReadAllText(sandboxAppStoragePath)) as JsonObject;
+            if (node == null) return;
+
+            var sandboxEmail = node["agy.onboarding.lastLoginUsername"]?.GetValue<string>()?.Trim();
+            if (string.Equals(sandboxEmail, primaryEmail, StringComparison.OrdinalIgnoreCase))
+            {
+                node.Remove("agy.onboarding.lastLoginUsername");
+                node.Remove("agy.onboarding.lastLoginIsGcpTos");
+                var updatedJson = node.ToJsonString(new JsonSerializerOptions { WriteIndented = true });
+                File.WriteAllText(sandboxAppStoragePath, updatedJson, new UTF8Encoding(false));
+            }
+        }
+        catch
+        {
+            // Ignore transient lock or malformed JSON during cleanup
         }
     }
 

@@ -140,7 +140,7 @@ public sealed partial class OfficialQuotaFetcher
         }
 
         var snap = FetchViaPrintJson(agyPath, homePath, timeoutSeconds);
-        if (string.IsNullOrWhiteSpace(snap.AccountEmail))
+        if (snap.Status != OfficialQuotaStatusKind.NeedsLogin && string.IsNullOrWhiteSpace(snap.AccountEmail))
         {
             snap.AccountEmail = TryReadEmailFromAppStorage(homePath, appDataPath);
         }
@@ -220,6 +220,7 @@ public sealed partial class OfficialQuotaFetcher
         {
             envOverrides["APPDATA"] = Path.Combine(homePath, "AppData", "Roaming");
             envOverrides["LOCALAPPDATA"] = Path.Combine(homePath, "AppData", "Local");
+            envOverrides["SSH_CONNECTION"] = SandboxManager.SandboxSshIsolationEnvValue;
         }
 
         var raw = ConPtyRunner.CaptureUntilMatch(
@@ -389,6 +390,7 @@ public sealed partial class OfficialQuotaFetcher
         {
             psi.Environment["APPDATA"] = Path.Combine(homePath, "AppData", "Roaming");
             psi.Environment["LOCALAPPDATA"] = Path.Combine(homePath, "AppData", "Local");
+            psi.Environment["SSH_CONNECTION"] = SandboxManager.SandboxSshIsolationEnvValue;
         }
 
         Process? proc = null;
