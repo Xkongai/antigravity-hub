@@ -381,7 +381,8 @@ enum HubDiagnostics {
                 }
                 if let gw = q.geminiWeekly {
                     let p = Formatters.quotaPacing(bucket: gw, windowSeconds: 7 * 86400)
-                    print("   Gemini Weekly:  \(gw.remainingPercent)% (\(gw.resetText)) -> \(p.summary)")
+                    let det = p.detail.map { " [\($0)]" } ?? ""
+                    print("   Gemini Weekly:  \(gw.remainingPercent)% (\(gw.resetText)) -> \(p.summary)\(det)")
                 }
                 if let c5 = q.claudeGpt5h {
                     let p = Formatters.quotaPacing(bucket: c5, windowSeconds: 5 * 3600)
@@ -389,7 +390,8 @@ enum HubDiagnostics {
                 }
                 if let cw = q.claudeGptWeekly {
                     let p = Formatters.quotaPacing(bucket: cw, windowSeconds: 7 * 86400)
-                    print("   Claude/GPT Wk:  \(cw.remainingPercent)% (\(cw.resetText)) -> \(p.summary)")
+                    let det = p.detail.map { " [\($0)]" } ?? ""
+                    print("   Claude/GPT Wk:  \(cw.remainingPercent)% (\(cw.resetText)) -> \(p.summary)\(det)")
                 }
             }
         }

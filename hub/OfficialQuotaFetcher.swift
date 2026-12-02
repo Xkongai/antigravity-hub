@@ -267,8 +267,15 @@ final class OfficialQuotaFetcher: @unchecked Sendable {
                 for b in (group.buckets ?? []) {
                     guard let frac = b.remaining_fraction else { continue }
                     let pct = min(100.0, max(0.0, frac * 100.0))
+                    let parsedResetDate: Date? = {
+                        guard let raw = b.reset_time?.trimmingCharacters(in: .whitespacesAndNewlines),
+                              !raw.isEmpty,
+                              !raw.hasPrefix("1970-"),
+                              !raw.hasPrefix("0001-") else { return nil }
+                        return parseISO8601Date(raw)
+                    }()
                     let reset = formatResetCountdown(isoTime: b.reset_time, description: b.description, pct: pct)
-                    let bucket = QuotaBucket(remainingPercent: pct, resetText: reset)
+                    let bucket = QuotaBucket(remainingPercent: pct, resetText: reset, resetDate: parsedResetDate)
 
                     let win = (b.window ?? "").lowercased()
                     let bid = (b.id ?? "").lowercased()

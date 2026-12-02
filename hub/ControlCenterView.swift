@@ -657,13 +657,37 @@ struct ControlCenterView: View {
                     Capsule()
                         .fill(barColor)
                         .frame(width: max(frac > 0 ? 6 : 0, geo.size.width * CGFloat(frac)), height: 6)
+                    if let baseline = pacing.baselinePercent, baseline > 2, baseline < 98 {
+                        let tickX = max(2, min(geo.size.width - 2, geo.size.width * CGFloat(baseline / 100.0)))
+                        RoundedRectangle(cornerRadius: 1)
+                            .fill(pal.isDark ? Color.white.opacity(0.78) : Color.black.opacity(0.5))
+                            .frame(width: 2, height: 10)
+                            .offset(x: tickX - 1)
+                    }
+                }
+                .frame(height: 10, alignment: .leading)
+            }
+            .frame(height: 10)
+            .help(pacing.baselinePercent != nil ? "竖线刻度为本周剩余时间参考线：进度条在刻度右侧代表余量宽裕，在左侧代表消耗快于时间进度" : "")
+
+            HStack(spacing: 6) {
+                Text(pacing.summary)
+                    .font(.system(size: 9.5, weight: .medium))
+                    .foregroundColor(pal.pacingColor(for: pacing.colorHex))
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.86)
+                if let detail = pacing.detail {
+                    Spacer(minLength: 4)
+                    Text(detail)
+                        .font(.system(size: 9, weight: .semibold).monospacedDigit())
+                        .foregroundColor(pal.textMuted)
+                        .padding(.horizontal, 5)
+                        .padding(.vertical, 1.5)
+                        .background(pal.controlSurface)
+                        .clipShape(RoundedRectangle(cornerRadius: 4))
+                        .fixedSize()
                 }
             }
-            .frame(height: 6)
-
-            Text(pacing.summary)
-                .font(.system(size: 9.5, weight: .medium))
-                .foregroundColor(pal.pacingColor(for: pacing.colorHex))
         }
     }
 

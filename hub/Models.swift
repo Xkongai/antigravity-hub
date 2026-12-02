@@ -254,11 +254,14 @@ enum OfficialQuotaStatus: Equatable, Sendable {
 struct QuotaBucket: Sendable, Equatable {
     var remainingPercent: Double   // 0.0 ... 100.0
     var resetText: String          // e.g. "51m后重置", "6d 2h后重置", "随时可用"
+    var resetDate: Date? = nil     // Exact UTC reset timestamp from official JSON `reset_time`
 }
 
 struct QuotaPacingInfo: Sendable, Equatable {
     let summary: String
     let colorHex: String
+    var detail: String? = nil          // e.g. "日均 14.2%/天" (Weekly only)
+    var baselinePercent: Double? = nil // Linear remaining-time baseline % (Weekly only)
 }
 
 struct CachedAccountBadge: Codable, Sendable, Equatable {
@@ -509,34 +512,167 @@ enum Formatters {
         return total > 0 ? total : nil
     }
 
-    /// Computes authentic quota pacing/runway insight from official remaining % and reset countdown
+    /// Computes authentic quota pacing & Claude-style weekly depletion ETA ("按当前进度预计多久用完")
+    /// from official remaining % and exact reset timestamp.
+    /// - 5-hour windows stay concise (status pacing only).
+    /// - Weekly windows (>= 24h) calculate linear burn rate, projected time-to-exhaustion (ETA + clock),
+    ///   projected remaining % at reset, and the progress-bar timeline baseline marker.
     static func quotaPacing(bucket: QuotaBucket, windowSeconds: Double) -> QuotaPacingInfo {
         let rem = max(0, min(100, bucket.remainingPercent))
+        let isWeekly = windowSeconds >= 86400
+
         if rem >= 99.9 || bucket.resetText.contains("随时可用") {
-            return QuotaPacingInfo(summary: "满额待命 · 随时可用", colorHex: "#22C55E")
+            return QuotaPacingInfo(
+                summary: isWeekly ? "满额待命 · 尚未消耗" : "满额待命 · 随时可用",
+                colorHex: "#22C55E"
+            )
         }
-        if rem <= 5 {
-            return QuotaPacingInfo(summary: "额度将耗尽 · 等待重置", colorHex: "#F43F5E")
+        if rem <= 0.1 {
+            return QuotaPacingInfo(
+                summary: isWeekly ? "本周已耗尽 · 等待 \(bucket.resetText)" : "额度已耗尽 · 等待重置",
+                colorHex: "#F43F5E"
+            )
         }
-        guard let remSec = parseResetSeconds(from: bucket.resetText), windowSeconds > 0 else {
+
+        let remSec: Double? = {
+            if let rd = bucket.resetDate {
+                let delta = rd.timeIntervalSince(Date())
+                return delta > 0 ? delta : nil
+            }
+            return parseResetSeconds(from: bucket.resetText)
+        }()
+
+        guard let remSec = remSec, windowSeconds > 0, remSec <= windowSeconds * 1.05 else {
+            if rem <= 5 { return QuotaPacingInfo(summary: "额度将耗尽 · 等待重置", colorHex: "#F43F5E") }
             if rem >= 60 { return QuotaPacingInfo(summary: "余量充足", colorHex: "#22C55E") }
             if rem >= 25 { return QuotaPacingInfo(summary: "正常消耗中", colorHex: "#F59E0B") }
             return QuotaPacingInfo(summary: "余量偏低", colorHex: "#F43F5E")
         }
 
         let remTimePct = max(0, min(100, (remSec / windowSeconds) * 100.0))
-        let bufferPct = rem - remTimePct // positive = ahead of schedule (surplus)
 
-        if bufferPct >= 15 {
-            let surplus = Int(bufferPct.rounded())
-            return QuotaPacingInfo(summary: "余量 +\(surplus)% · 可持续到重置", colorHex: "#22C55E")
-        } else if bufferPct >= -5 {
-            return QuotaPacingInfo(summary: "节奏均衡 · 可持续到重置", colorHex: "#38BDF8")
-        } else if rem > 20 {
-            return QuotaPacingInfo(summary: "消耗偏快 · 注意控制节奏", colorHex: "#F59E0B")
-        } else {
-            return QuotaPacingInfo(summary: "消耗较快 · 预计提前耗尽", colorHex: "#F43F5E")
+        // 5-hour window: keep concise pacing insight (no weekly ETA clutter)
+        if !isWeekly {
+            if rem <= 5 {
+                return QuotaPacingInfo(summary: "额度将耗尽 · 等待重置", colorHex: "#F43F5E")
+            }
+            let bufferPct = rem - remTimePct
+            if bufferPct >= 15 {
+                return QuotaPacingInfo(summary: "余量 +\(Int(bufferPct.rounded()))% · 可持续到重置", colorHex: "#22C55E")
+            } else if bufferPct >= -5 {
+                return QuotaPacingInfo(summary: "节奏均衡 · 可持续到重置", colorHex: "#38BDF8")
+            } else if rem > 20 {
+                return QuotaPacingInfo(summary: "消耗偏快 · 注意控制节奏", colorHex: "#F59E0B")
+            } else {
+                return QuotaPacingInfo(summary: "消耗较快 · 预计提前耗尽", colorHex: "#F43F5E")
+            }
         }
+
+        // Weekly window: Claude / CodexBar style burn-rate & time-to-exhaustion forecast
+        let used = 100.0 - rem
+        let elapsedSec = max(0, windowSeconds - remSec)
+
+        // Guard against "Reset Burst" false alarms right after a weekly cycle resets (< 30m elapsed)
+        if elapsedSec < 1800 {
+            if used < 1.0 {
+                return QuotaPacingInfo(
+                    summary: "新周期刚启动 · 消耗极低",
+                    colorHex: "#22C55E",
+                    baselinePercent: remTimePct
+                )
+            }
+            return QuotaPacingInfo(
+                summary: "新周期刚启动 · 累计使用 30m 后测算预计用完时间",
+                colorHex: "#38BDF8",
+                baselinePercent: remTimePct
+            )
+        }
+
+        if used < 0.5 {
+            return QuotaPacingInfo(
+                summary: "按当前进度 >30天 用完 · 轻松撑到重置",
+                colorHex: "#22C55E",
+                detail: "日均 <0.5%/天",
+                baselinePercent: remTimePct
+            )
+        }
+
+        let burnRatePerSec = used / elapsedSec
+        let burnRatePerDay = burnRatePerSec * 86400.0
+        let rateChip = burnRatePerDay >= 100
+            ? String(format: "日均 %.0f%%/天", burnRatePerDay)
+            : String(format: "日均 %.1f%%/天", burnRatePerDay)
+
+        let runoutSec = rem / burnRatePerSec
+        let etaStr = formatRunoutDuration(runoutSec)
+
+        if runoutSec < remSec {
+            // Burning faster than weekly reset -> will exhaust BEFORE reset!
+            let etaDate = Date().addingTimeInterval(runoutSec)
+            let etaClock = formatEstimatedExhaustionClock(etaDate)
+            let isUrgent = (runoutSec <= 18 * 3600) || (rem <= 20)
+            return QuotaPacingInfo(
+                summary: "按当前进度预计 \(etaStr) 后用完（约\(etaClock) · 早于重置）",
+                colorHex: isUrgent ? "#F43F5E" : "#F59E0B",
+                detail: rateChip,
+                baselinePercent: remTimePct
+            )
+        } else if runoutSec < remSec * 1.35 {
+            // Tight / on-pace -> lasts until reset with slim margin
+            return QuotaPacingInfo(
+                summary: "按当前进度预计 \(etaStr) 后用完 · 刚好撑到重置",
+                colorHex: "#38BDF8",
+                detail: rateChip,
+                baselinePercent: remTimePct
+            )
+        } else {
+            // Comfortable surplus -> lasts well past weekly reset
+            let projectedRemAtReset = max(0, min(99, rem - burnRatePerSec * remSec))
+            let remAtResetInt = Int(projectedRemAtReset.rounded())
+            let lead = runoutSec > 30 * 86400
+                ? "按当前进度 >30天 用完"
+                : "按当前进度约 \(etaStr) 用完"
+            return QuotaPacingInfo(
+                summary: "\(lead) · 撑到重置（预计剩 \(remAtResetInt)%）",
+                colorHex: "#22C55E",
+                detail: rateChip,
+                baselinePercent: remTimePct
+            )
+        }
+    }
+
+    static func formatRunoutDuration(_ seconds: Double) -> String {
+        let clamped = max(60, seconds)
+        if clamped > 30 * 86400 {
+            return ">30天"
+        }
+        let totalMins = Int((clamped / 60.0).rounded())
+        let days = totalMins / (24 * 60)
+        let hours = (totalMins % (24 * 60)) / 60
+        let mins = totalMins % 60
+        if days > 0 {
+            return hours > 0 ? "\(days)d \(hours)h" : "\(days)d"
+        } else if hours > 0 {
+            return mins > 0 ? "\(hours)h \(mins)m" : "\(hours)h"
+        } else {
+            return "\(max(1, mins))m"
+        }
+    }
+
+    static func formatEstimatedExhaustionClock(_ date: Date) -> String {
+        let cal = Calendar.current
+        let hhmm = DateFormatter()
+        hhmm.dateFormat = "HH:mm"
+        let timePart = hhmm.string(from: date)
+        if cal.isDateInToday(date) {
+            return "今天 \(timePart)"
+        } else if cal.isDateInTomorrow(date) {
+            return "明天 \(timePart)"
+        }
+        let weekdays = ["周日", "周一", "周二", "周三", "周四", "周五", "周六"]
+        let wd = cal.component(.weekday, from: date)
+        let wdName = (wd >= 1 && wd <= 7) ? weekdays[wd - 1] : ""
+        return "\(wdName) \(timePart)"
     }
 
     static func translateResetText(_ raw: String) -> String {
