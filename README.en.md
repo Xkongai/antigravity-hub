@@ -28,7 +28,7 @@
 
 ## Highlights
 
-- **Official Real-Time Quotas & Pacing**: Queries the official `agy` CLI (`/usage`) to display exact remaining percentages and reset countdowns for **Gemini 5-hour**, **Gemini Weekly**, **Claude/GPT 5-hour**, and **Claude/GPT Weekly**, plus live pacing insights (`Ahead of schedule`, `On track`, `Burning fast`).
+- **Zero-Activation Official Quotas, Burn-Rate ETA & 7-Day Standard Line**: Uses official non-interactive `agy --print "/usage" --output-format json` (0 tokens spent, zero Terminal onboarding wizard) to sync exact remaining quotas and UTC reset countdowns for **Gemini 5h/Weekly** and **Claude/GPT 5h/Weekly** (also viewable in the 2×2 top-banner dropdown). Weekly bars feature a **7-day equal-division grid**, a live **remaining-time standard-line pin**, Claude/CodexBar-style **projected time-to-exhaustion (ETA + clock)**, actual daily burn rate, and **dynamic safe daily allowance** so you never burn out before reset.
 - **Accurate Local Token Ledger & Shareable Monthly Compute Report Card**: Incrementally parses local `transcript.jsonl` files (< 1ms CPU) for **Today (Calendar Day)**, **This Month (Calendar Month)**, **All-Time**, **7-Day Trend Sparkline**, **Prompt Cache Hit %**, and **Model Family Mix**. One-click export renders a 2x Retina **Monthly AI Compute Report Card** PNG (saved to Desktop & copied to clipboard).
 - **Zero-Quota Lossless Handover Relay (Rescue Mode)**: Even when Account A hits **0% quota** and can no longer reply, Antigravity Hub extracts recent user requests, latest progress, edited files, markdown artifacts, and `git` state directly from local disk in milliseconds—generating a ready-to-paste prompt for Account B with **zero tokens spent on Account A**.
 - **Draggable Control Center & Dual-Mode Floating HUD**:
@@ -38,7 +38,7 @@
 - **Opt-In N-Account Isolation & Smart OAuth URL Router**:
   - Create unlimited isolated Antigravity instances directly inside the UI (256-bit random Keychain secret, `chmod 600`, zero host Keychain tampering, automatic macOS Dock pinning).
   - Native **Smart OAuth URL Router** routes browser `antigravity://` callbacks back to the exact isolated window that initiated sign-in, with one-click re-activation right inside the Hub.
-  - Opt-in **Cross-Sandbox Skills & MCP Sync** (automatic `.bak` backup before MCP sync; never touches credentials) + **Launch at Login** + **Low-Quota macOS Notifications (≤ 15% / 5%)** + **Privacy Email Masking**.
+  - Opt-in **Cross-Sandbox Skills & MCP Sync** (automatic `.bak` backup before MCP sync; never touches credentials) + **Launch at Login** + **Slide-In Low-Quota HUD Alerts (≤ 15% / 5%, persisted per reset cycle — zero spam)** + **Live System / Dark / Light Theme Sync** + **Privacy Email Masking**.
 
 ---
 
