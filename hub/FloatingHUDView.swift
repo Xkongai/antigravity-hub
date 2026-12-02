@@ -3,13 +3,12 @@ import SwiftUI
 struct FloatingHUDView: View {
     @ObservedObject var vm: HubViewModel
     @ObservedObject var settings: SettingsStore
-    @Environment(\.colorScheme) private var systemColorScheme
     var onOpenControlCenter: () -> Void
     var onToggleExpand: () -> Void
     var onSwitchMode: (HUDMode) -> Void
 
     private var effectiveColorScheme: ColorScheme {
-        settings.appearanceMode.preferredColorScheme ?? systemColorScheme
+        settings.resolvedColorScheme
     }
 
     private var pal: HubPalette {
@@ -31,7 +30,8 @@ struct FloatingHUDView: View {
                 }
             }
         }
-        .preferredColorScheme(settings.appearanceMode.preferredColorScheme)
+        .preferredColorScheme(effectiveColorScheme)
+        .environment(\.colorScheme, effectiveColorScheme)
     }
 
     // MARK: - Mode 1: Draggable Top Banner

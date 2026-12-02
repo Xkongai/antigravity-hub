@@ -1,18 +1,62 @@
-import Foundation
+import Cocoa
 import Combine
+import Foundation
+import SwiftUI
 
 @MainActor
 final class SettingsStore: ObservableObject {
     static let shared = SettingsStore()
 
     private let defaults = UserDefaults.standard
+    private var themeObserver: NSObjectProtocol?
 
     @Published var hudMode: HUDMode {
         didSet { defaults.set(hudMode.rawValue, forKey: "hub.hudMode") }
     }
 
     @Published var appearanceMode: AppAppearanceMode {
-        didSet { defaults.set(appearanceMode.rawValue, forKey: "hub.appearanceMode") }
+        didSet {
+            defaults.set(appearanceMode.rawValue, forKey: "hub.appearanceMode")
+            refreshSystemAppearance()
+        }
+    }
+
+    /// Live macOS system Dark Mode state (never relies on SwiftUI's buggy `.preferredColorScheme(nil)`).
+    @Published private(set) var systemIsDark: Bool = false
+
+    var onSystemAppearanceChanged: (() -> Void)?
+
+    /// Always returns an explicit, non-nil `.light` or `.dark` ColorScheme so switching
+    /// Dark -> System (or live macOS Light <-> Dark toggles) works 100% instantaneously.
+    var resolvedColorScheme: ColorScheme {
+        switch appearanceMode {
+        case .dark: return .dark
+        case .light: return .light
+        case .system: return systemIsDark ? .dark : .light
+        }
+    }
+
+    func refreshSystemAppearance() {
+        let isDark = Self.detectSystemIsDark()
+        if systemIsDark != isDark {
+            systemIsDark = isDark
+            onSystemAppearanceChanged?()
+        }
+    }
+
+    static func detectSystemIsDark() -> Bool {
+        // Primary: live AppKit system appearance (updates immediately on Light <-> Dark & Auto Day/Night,
+        // as long as NSApp.appearance stays nil and overrides are only applied to individual panels).
+        if let app = NSApp, app.appearance == nil {
+            let match = app.effectiveAppearance.bestMatch(from: [.darkAqua, .aqua])
+            if match == .darkAqua { return true }
+            if match == .aqua { return false }
+        }
+        // Fallback: live CoreFoundation global preference (avoids UserDefaults in-process caching)
+        if let val = CFPreferencesCopyAppValue("AppleInterfaceStyle" as CFString, kCFPreferencesAnyApplication) as? String {
+            return val.lowercased() == "dark"
+        }
+        return false
     }
 
     @Published var islandAnchor: IslandAnchor {
@@ -200,6 +244,21 @@ final class SettingsStore: ObservableObject {
         if let data = defaults.data(forKey: "hub.cachedAccountBadges"),
            let decoded = try? JSONDecoder().decode([String: CachedAccountBadge].self, from: data) {
             self.cachedBadgesByHome = decoded
+        }
+
+        self.systemIsDark = Self.detectSystemIsDark()
+        self.themeObserver = DistributedNotificationCenter.default().addObserver(
+            forName: NSNotification.Name("AppleInterfaceThemeChangedNotification"),
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor in
+                // Small delay so macOS global domain & effectiveAppearance settle before reading
+                self?.refreshSystemAppearance()
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.12) { [weak self] in
+                    self?.refreshSystemAppearance()
+                }
+            }
         }
     }
 }

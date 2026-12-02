@@ -3,7 +3,6 @@ import SwiftUI
 struct ControlCenterView: View {
     @ObservedObject var vm: HubViewModel
     @ObservedObject var settings: SettingsStore
-    @Environment(\.colorScheme) private var systemColorScheme
     @State private var selectedTab: Int
     @State private var showOfflineDrawer: Bool = false
     @State private var newInstanceName: String = ""
@@ -33,7 +32,7 @@ struct ControlCenterView: View {
     }
 
     private var effectiveColorScheme: ColorScheme {
-        settings.appearanceMode.preferredColorScheme ?? systemColorScheme
+        settings.resolvedColorScheme
     }
 
     private var pal: HubPalette {
@@ -72,7 +71,8 @@ struct ControlCenterView: View {
                     .stroke(pal.border, lineWidth: 1)
             )
             .clipShape(RoundedRectangle(cornerRadius: 14))
-            .preferredColorScheme(settings.appearanceMode.preferredColorScheme)
+            .preferredColorScheme(effectiveColorScheme)
+            .environment(\.colorScheme, effectiveColorScheme)
 
             if let toast = vm.toastMessage {
                 Text(toast)

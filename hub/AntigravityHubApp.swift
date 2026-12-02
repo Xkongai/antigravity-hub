@@ -28,14 +28,27 @@ final class HubAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     let vm = HubViewModel()
     private var isAdjustingHUDFrame = false
     private var isAdjustingCCFrame = false
+    private var appAppearanceObserver: NSKeyValueObservation?
 
     private let ccWidth: CGFloat = 456
     private let ccHeight: CGFloat = 788
 
     func applicationDidFinishLaunching(_ notification: Notification) {
+        NSApp.appearance = nil
         setupMenuBar()
         setupControlCenterWindow()
         setupFloatingHUD()
+
+        vm.settings.onSystemAppearanceChanged = { [weak self] in
+            self?.applyAppearanceMode()
+        }
+        appAppearanceObserver = NSApp.observe(\.effectiveAppearance, options: [.new]) { [weak self] _, _ in
+            Task { @MainActor in
+                self?.vm.settings.refreshSystemAppearance()
+                self?.applyAppearanceMode()
+            }
+        }
+        applyAppearanceMode()
 
         vm.onHUDLayoutNeedUpdate = { [weak self] in
             self?.updateHUDVisibilityAndPosition()
@@ -120,12 +133,9 @@ final class HubAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     }
 
     private func applyAppearanceMode() {
-        let targetAppearance: NSAppearance?
-        switch vm.settings.appearanceMode {
-        case .system: targetAppearance = nil
-        case .dark: targetAppearance = NSAppearance(named: .darkAqua)
-        case .light: targetAppearance = NSAppearance(named: .aqua)
-        }
+        vm.settings.refreshSystemAppearance()
+        let isDark = (vm.settings.resolvedColorScheme == .dark)
+        let targetAppearance = NSAppearance(named: isDark ? .darkAqua : .aqua)
         controlCenterPanel?.appearance = targetAppearance
         hudPanel?.appearance = targetAppearance
     }
@@ -144,6 +154,7 @@ final class HubAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     }
 
     private func showControlCenter() {
+        applyAppearanceMode()
         vm.refreshLocalState(forceRescanInstances: false, triggerQuotaFetch: false)
         positionControlCenterSafely()
         applyControlCenterPinLevel()
