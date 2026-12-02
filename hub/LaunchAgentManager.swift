@@ -137,9 +137,31 @@ private struct TopRightAlertBannerView: View {
 @MainActor
 final class LowQuotaNotifier {
     static let shared = LowQuotaNotifier()
-    private var notifiedKeys: Set<String> = []
+    private static let persistedDefaultsKey = "hub.lowQuotaNotifiedCycleKeys"
+    private var notifiedKeys: Set<String>
     private var bannerPanel: AlertBannerPanel?
     private var dismissWorkItem: DispatchWorkItem?
+
+    private init() {
+        let saved = UserDefaults.standard.stringArray(forKey: Self.persistedDefaultsKey) ?? []
+        self.notifiedKeys = Set(saved)
+    }
+
+    private func persistNotifiedKeys() {
+        // Keep bounded so UserDefaults never grows unbounded over months
+        let trimmed = notifiedKeys.count > 120 ? Array(notifiedKeys.suffix(120)) : Array(notifiedKeys)
+        UserDefaults.standard.set(trimmed, forKey: Self.persistedDefaultsKey)
+    }
+
+    /// Stable immutable cycle identifier (NEVER uses the ticking "3h 22m后重置" countdown string!).
+    private func stableCycleId(for bucket: QuotaBucket) -> String {
+        if let rd = bucket.resetDate {
+            // Quantize UTC reset timestamp to 15-minute buckets so ±10s API jitter stays the exact same cycle
+            let quantized = Int((rd.timeIntervalSince1970 / 900.0).rounded()) * 900
+            return "ts_\(quantized)"
+        }
+        return "active"
+    }
 
     func requestPermissionIfNeeded() {
         // Native non-activating AlertBannerPanel requires zero system notification permissions
@@ -157,34 +179,75 @@ final class LowQuotaNotifier {
             ("Claude/GPT 周额度", instance.officialQuota.claudeGptWeekly)
         ]
 
+        var didMutateKeys = false
+        var triggeredItems: [(label: String, pct: Double, resetText: String, isCritical: Bool)] = []
+
         for (label, maybeBucket) in checks {
             guard let bucket = maybeBucket else { continue }
             let pct = bucket.remainingPercent
-            let baseKey = "\(instance.id):\(label)"
-            let warnKey = "\(baseKey):15:\(bucket.resetText)"
-            let critKey = "\(baseKey):5:\(bucket.resetText)"
+            let basePrefix = "\(instance.id)|\(label)|"
 
-            if pct > 30 {
-                notifiedKeys = notifiedKeys.filter { !$0.hasPrefix(baseKey) }
+            // Quota recovered / reset -> clear previous cycle flags for this bucket
+            if pct > 25.0 {
+                let beforeCount = notifiedKeys.count
+                notifiedKeys = notifiedKeys.filter { !$0.hasPrefix(basePrefix) }
+                if notifiedKeys.count != beforeCount { didMutateKeys = true }
                 continue
             }
 
-            if pct <= 5.0 && !notifiedKeys.contains(critKey) {
-                notifiedKeys.insert(critKey)
-                notifiedKeys.insert(warnKey)
+            let cycleId = stableCycleId(for: bucket)
+            let warnKey = "\(basePrefix)\(cycleId)|warn"
+            let critKey = "\(basePrefix)\(cycleId)|crit"
+
+            if pct <= 5.0 {
+                if !notifiedKeys.contains(critKey) {
+                    notifiedKeys.insert(critKey)
+                    notifiedKeys.insert(warnKey)
+                    didMutateKeys = true
+                    triggeredItems.append((label, pct, bucket.resetText, true))
+                }
+            } else if pct <= 15.0 {
+                if !notifiedKeys.contains(warnKey) {
+                    notifiedKeys.insert(warnKey)
+                    didMutateKeys = true
+                    triggeredItems.append((label, pct, bucket.resetText, false))
+                }
+            }
+        }
+
+        if didMutateKeys {
+            persistNotifiedKeys()
+        }
+
+        guard !triggeredItems.isEmpty else { return }
+
+        // Merge multiple simultaneous threshold crossings into ONE single clean banner (1 chime, zero spam)
+        let hasCritical = triggeredItems.contains(where: { $0.isCritical })
+        if triggeredItems.count == 1, let item = triggeredItems.first {
+            if item.isCritical {
+                let statusPhrase = item.pct <= 0.1 ? "已耗尽" : "仅剩 \(Formatters.quotaPercentPrecise(item.pct))"
                 showTopRightFloatingBanner(
                     title: "🚨 \(instance.appDisplayName) 额度即将耗尽",
-                    body: "\(label) 仅剩 \(Formatters.quotaPercentPrecise(pct))（\(bucket.resetText)），建议立即使用「零额度无损交接」切号续跑！",
+                    body: "\(item.label) \(statusPhrase)（\(item.resetText)），建议切号或等待重置。本周期内不再重复提醒。",
                     isCritical: true
                 )
-            } else if pct <= 15.0 && !notifiedKeys.contains(warnKey) {
-                notifiedKeys.insert(warnKey)
+            } else {
                 showTopRightFloatingBanner(
                     title: "⚠️ \(instance.appDisplayName) 低额度预警",
-                    body: "\(label) 剩余 \(Formatters.quotaPercentPrecise(pct))（\(bucket.resetText)），请注意节奏或准备切号。",
+                    body: "\(item.label) 剩余 \(Formatters.quotaPercentPrecise(item.pct))（\(item.resetText)），请注意节奏或准备切号。",
                     isCritical: false
                 )
             }
+        } else {
+            let summary = triggeredItems.map { item -> String in
+                let p = item.pct <= 0.1 ? "已耗尽" : "剩 \(Formatters.quotaPercentPrecise(item.pct))"
+                return "\(item.label) \(p)"
+            }.joined(separator: "、")
+            showTopRightFloatingBanner(
+                title: hasCritical ? "🚨 \(instance.appDisplayName) 多项额度告急" : "⚠️ \(instance.appDisplayName) 低额度预警",
+                body: "\(summary)，建议切号或等待重置。本周期内不再重复提醒。",
+                isCritical: hasCritical
+            )
         }
     }
 
