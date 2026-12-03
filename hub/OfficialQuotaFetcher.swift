@@ -46,7 +46,7 @@ final class OfficialQuotaFetcher: @unchecked Sendable {
             // ONLY when disk cache doesn't have them yet AND this sandbox already finished CLI onboarding
             // (so it will NEVER trigger an onboarding screen).
             if needMetadata && isCLIOnboarded(homePath: homePath) {
-                let meta = peekAccountBannerIfOnboarded(agyPath: agyPath, homePath: homePath, timeoutSeconds: 8.5)
+                let meta = peekAccountBannerIfOnboarded(agyPath: agyPath, homePath: homePath, timeoutSeconds: 10.5)
                 if let email = meta.email { snap.accountEmail = email }
                 if let plan = meta.plan { snap.planDisplayName = plan }
             }
@@ -408,9 +408,10 @@ final class OfficialQuotaFetcher: @unchecked Sendable {
         var rawBuf = Data()
         var chunk = [UInt8](repeating: 0, count: 16384)
         let start = Date()
-        let googleAINeedle = Data("Google AI".utf8)
-        let workspaceNeedle = Data("Google Workspace".utf8)
+        var shortcutsSeenAt: Date? = nil
+        let shortcutsNeedle = Data("shortcuts".utf8)
         let colorSchemeNeedle = Data("Choose your color scheme".utf8)
+        let planPattern = #"\(\s*(Google AI [A-Za-z0-9 +]+|Google Workspace[^)]*|Free[^)]*)\s*\)"#
 
         while Date().timeIntervalSince(start) < timeoutSeconds {
             var pfd = pollfd(fd: readFD, events: Int16(POLLIN), revents: 0)
@@ -421,8 +422,19 @@ final class OfficialQuotaFetcher: @unchecked Sendable {
             }
             if !proc.isRunning { break }
             if rawBuf.range(of: colorSchemeNeedle) != nil { break }
-            if rawBuf.range(of: googleAINeedle) != nil || rawBuf.range(of: workspaceNeedle) != nil {
-                usleep(260_000)
+
+            let now = Date()
+            if shortcutsSeenAt == nil && rawBuf.range(of: shortcutsNeedle) != nil {
+                shortcutsSeenAt = now
+            }
+
+            // Wait until the full closing parenthesis of "(Google AI Pro)" / "(Google AI Ultra)" arrives
+            // so we never truncate mid-stream at "(Google".
+            let cleanedSoFar = stripANSI(String(data: rawBuf, encoding: .utf8) ?? "")
+            let hasFullPlan = firstMatch(in: cleanedSoFar, pattern: planPattern) != nil
+            let shortcutsSettled = shortcutsSeenAt.map { now.timeIntervalSince($0) >= 4.8 } ?? false
+            if hasFullPlan || shortcutsSettled {
+                usleep(220_000)
                 while true {
                     let n = read(readFD, &chunk, chunk.count)
                     if n > 0 { rawBuf.append(contentsOf: chunk[0..<n]) } else { break }

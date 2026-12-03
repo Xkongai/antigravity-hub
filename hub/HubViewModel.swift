@@ -31,6 +31,8 @@ final class HubViewModel: ObservableObject {
     private var quotaInFlightHomes: Set<String> = []
     private var onboardingRequestedAt: [String: Date] = [:]
     private var lastAutoProbeAt: [String: Date] = [:]
+    private var lastMetadataFetchedAt: [String: Date] = [:]
+    private var lastAuthStateMtimeByHome: [String: Date] = [:]
     private var transientRetryCountByHome: [String: Int] = [:]
     private var transientRetryTasks: [String: DispatchWorkItem] = [:]
 
@@ -75,7 +77,7 @@ final class HubViewModel: ObservableObject {
         officialQuotaTimer?.invalidate()
         officialQuotaTimer = Timer.scheduledTimer(withTimeInterval: 180.0, repeats: true) { [weak self] _ in
             Task { @MainActor in
-                self?.refreshOfficialQuotas(force: true)
+                self?.refreshOfficialQuotas(force: true, refreshMetadata: false)
             }
         }
     }
@@ -98,11 +100,12 @@ final class HubViewModel: ObservableObject {
         let cachedQuotas = self.quotaCacheByHome
         let onboardingRequested = self.onboardingRequestedAt
         let lastProbes = self.lastAutoProbeAt
+        let prevAuthMtimes = self.lastAuthStateMtimeByHome
         let now = Date()
 
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
-            let (updated, activeWin, rStatus, newlyStartedHomes) = autoreleasepool {
-                () -> ([AntigravityInstanceState], ActiveAntigravityWindowInfo?, SmartRouterStatus, [String]) in
+            let (updated, activeWin, rStatus, newlyStartedHomes, accountSwitchedHomes, latestAuthMtimes) = autoreleasepool {
+                () -> ([AntigravityInstanceState], ActiveAntigravityWindowInfo?, SmartRouterStatus, [String], [String], [String: Date]) in
                 let runningProcs = tracker.scanRunningProcesses()
                 let rStatus: SmartRouterStatus = {
                     let routerAppExists = FileManager.default.fileExists(atPath: "/Applications/Antigravity Router.app")
@@ -117,6 +120,8 @@ final class HubViewModel: ObservableObject {
                 var updated = existingList
                 var pidSet = Set<pid_t>()
                 var newlyStarted: [String] = []
+                var accountSwitched: [String] = []
+                var latestAuthMtimes: [String: Date] = [:]
 
                 for i in updated.indices {
                     let wasRunning = updated[i].isRunning
@@ -133,8 +138,17 @@ final class HubViewModel: ObservableObject {
                         updated[i].pid = proc.pid
                         updated[i].memoryMB = proc.memoryMB
                         pidSet.insert(proc.pid)
+
+                        let authMtime = Self.latestAuthStateMtime(forHome: home)
+                        latestAuthMtimes[home] = authMtime
+
                         if !wasRunning || cachedQuotas[home] == nil {
                             newlyStarted.append(home)
+                        } else if let prevAuth = prevAuthMtimes[home],
+                                  authMtime > prevAuth,
+                                  now.timeIntervalSince(lastProbes[home] ?? .distantPast) >= 8.0 {
+                            // User signed out / switched Google account inside the same Antigravity window
+                            accountSwitched.append(home)
                         } else if let prevQ = cachedQuotas[home], prevQ.status == .needsCLIOnboarding {
                             let lastProbe = lastProbes[home] ?? prevQ.fetchedAt ?? .distantPast
                             let recentlyActivated: Bool = {
@@ -166,7 +180,7 @@ final class HubViewModel: ObservableObject {
                 for i in updated.indices {
                     updated[i].isFrontmostAntigravity = (activeWin != nil && updated[i].pid == activeWin?.pid)
                 }
-                return (updated, activeWin, rStatus, newlyStarted)
+                return (updated, activeWin, rStatus, newlyStarted, accountSwitched, latestAuthMtimes)
             }
 
             DispatchQueue.main.async {
@@ -175,21 +189,49 @@ final class HubViewModel: ObservableObject {
                 self.activeWindowInfo = activeWin
                 self.routerStatus = rStatus
                 self.isRefreshingLocal = false
+                for (h, mt) in latestAuthMtimes {
+                    self.lastAuthStateMtimeByHome[h] = mt
+                }
                 self.onHUDLayoutNeedUpdate?()
                 self.onMenuBarNeedUpdate?()
 
                 if triggerQuotaFetch {
-                    self.refreshOfficialQuotas(force: true)
-                } else if !newlyStartedHomes.isEmpty {
+                    self.refreshOfficialQuotas(force: true, refreshMetadata: true)
+                } else {
                     let probeNow = Date()
-                    for h in newlyStartedHomes {
+                    let switchedSet = Set(accountSwitchedHomes)
+                    for h in accountSwitchedHomes {
                         self.lastAutoProbeAt[h] = probeNow
                         self.transientRetryCountByHome[h] = 0
-                        self.fetchOfficialQuotaForHome(h, force: true)
+                        self.fetchOfficialQuotaForHome(h, force: true, forceMetadataRefresh: true)
+                    }
+                    for h in newlyStartedHomes where !switchedSet.contains(h) {
+                        self.lastAutoProbeAt[h] = probeNow
+                        self.transientRetryCountByHome[h] = 0
+                        self.fetchOfficialQuotaForHome(h, force: true, forceMetadataRefresh: true)
                     }
                 }
             }
         }
+    }
+
+    /// Watches Keychain + Antigravity state mtime to detect in-window Google account switches within seconds.
+    nonisolated private static func latestAuthStateMtime(forHome homePath: String) -> Date {
+        let fm = FileManager.default
+        let candidates = [
+            "Library/Keychains/login.keychain-db",
+            ".gemini/antigravity/antigravity_state.pbtxt"
+        ]
+        var newest = Date.distantPast
+        for rel in candidates {
+            let p = (homePath as NSString).appendingPathComponent(rel)
+            if let attrs = try? fm.attributesOfItem(atPath: p),
+               let mtime = attrs[.modificationDate] as? Date,
+               mtime > newest {
+                newest = mtime
+            }
+        }
+        return newest
     }
 
     nonisolated private static func latestCLIStateMtime(forHome homePath: String) -> Date {
@@ -214,7 +256,7 @@ final class HubViewModel: ObservableObject {
         return newest
     }
 
-    func refreshOfficialQuotas(force: Bool) {
+    func refreshOfficialQuotas(force: Bool, refreshMetadata: Bool = true) {
         if force {
             transientRetryCountByHome.removeAll()
             for (_, item) in transientRetryTasks { item.cancel() }
@@ -223,11 +265,11 @@ final class HubViewModel: ObservableObject {
         let activeHomes = runningInstances.map { $0.homePath }
         guard !activeHomes.isEmpty else { return }
         for home in activeHomes {
-            fetchOfficialQuotaForHome(home, force: force)
+            fetchOfficialQuotaForHome(home, force: force, forceMetadataRefresh: refreshMetadata)
         }
     }
 
-    private func fetchOfficialQuotaForHome(_ homePath: String, force: Bool) {
+    private func fetchOfficialQuotaForHome(_ homePath: String, force: Bool, forceMetadataRefresh: Bool = false) {
         if quotaInFlightHomes.contains(homePath) { return }
         if !force, let existing = quotaCacheByHome[homePath],
            existing.status == .loaded,
@@ -241,8 +283,11 @@ final class HubViewModel: ObservableObject {
         let fetcher = self.quotaFetcher
         let diskCachedBefore = self.settings.cachedBadge(forHome: homePath)
         let prevCachedBefore = self.quotaCacheByHome[homePath]
-        let needMetadata = (prevCachedBefore?.planDisplayName ?? diskCachedBefore?.planDisplayName) == nil
+        let lastMetaAt = self.lastMetadataFetchedAt[homePath]
+        let metaExpired = (lastMetaAt == nil) || (Date().timeIntervalSince(lastMetaAt!) >= 600)
+        let missingBadge = (prevCachedBefore?.planDisplayName ?? diskCachedBefore?.planDisplayName) == nil
             || (prevCachedBefore?.accountEmail ?? diskCachedBefore?.accountEmail) == nil
+        let needMetadata = forceMetadataRefresh || metaExpired || missingBadge
 
         DispatchQueue.global(qos: .utility).async { [weak self] in
             let snap = fetcher.fetchOfficialQuota(forHomePath: homePath, needMetadata: needMetadata)
@@ -253,6 +298,7 @@ final class HubViewModel: ObservableObject {
 
                 let prev = self.quotaCacheByHome[homePath]
                 var mergedSnap = snap
+                var shouldFollowUpMetadata = false
 
                 switch mergedSnap.status {
                 case .loaded:
@@ -262,16 +308,35 @@ final class HubViewModel: ObservableObject {
                     let diskCached = self.settings.cachedBadge(forHome: homePath)
                     let prevEmail = prev?.accountEmail ?? diskCached?.accountEmail
                     let prevPlan = prev?.planDisplayName ?? diskCached?.planDisplayName
-                    let sameAccount = (mergedSnap.accountEmail == nil || prevEmail == nil || mergedSnap.accountEmail == prevEmail)
-                    if sameAccount {
+
+                    if needMetadata && (mergedSnap.accountEmail != nil || mergedSnap.planDisplayName != nil) {
+                        self.lastMetadataFetchedAt[homePath] = Date()
+                    }
+
+                    let switchedAccount = (mergedSnap.accountEmail != nil && prevEmail != nil && mergedSnap.accountEmail != prevEmail)
+                    if !switchedAccount {
                         if mergedSnap.planDisplayName == nil { mergedSnap.planDisplayName = prevPlan }
                         if mergedSnap.accountEmail == nil { mergedSnap.accountEmail = prevEmail }
                     }
+
+                    // Even during fast JSON-only background ticks, detect sudden quota jumps or weekly reset-date shifts
+                    // and immediately follow up with metadata sync so UI updates without waiting.
+                    if !needMetadata, let prevLoaded = prev, prevLoaded.status == .loaded {
+                        if Self.quotasSuggestAccountSwitch(prev: prevLoaded, next: mergedSnap) {
+                            shouldFollowUpMetadata = true
+                        }
+                    }
+
                     self.settings.saveCachedBadge(
                         forHome: homePath,
                         planDisplayName: mergedSnap.planDisplayName,
                         accountEmail: mergedSnap.accountEmail
                     )
+
+                    if switchedAccount {
+                        let tierLabel = mergedSnap.planDisplayName ?? mergedSnap.shortTierBadge ?? "新账号"
+                        self.showToast("检测到账号切换：已更新为 \(tierLabel)")
+                    }
 
                 case .unavailable:
                     // Auto-retry transient cold-start CLI connection smoothly (4s -> 10s -> 20s)
@@ -298,7 +363,7 @@ final class HubViewModel: ObservableObject {
                             guard let self = self else { return }
                             self.transientRetryTasks.removeValue(forKey: homePath)
                             if self.instances.contains(where: { $0.homePath == homePath && $0.isRunning }) {
-                                self.fetchOfficialQuotaForHome(homePath, force: true)
+                                self.fetchOfficialQuotaForHome(homePath, force: true, forceMetadataRefresh: forceMetadataRefresh)
                             }
                         }
                         self.transientRetryTasks[homePath] = work
@@ -322,8 +387,31 @@ final class HubViewModel: ObservableObject {
                 }
                 self.onHUDLayoutNeedUpdate?()
                 self.onMenuBarNeedUpdate?()
+
+                if shouldFollowUpMetadata {
+                    self.fetchOfficialQuotaForHome(homePath, force: true, forceMetadataRefresh: true)
+                }
             }
         }
+    }
+
+    nonisolated private static func quotasSuggestAccountSwitch(prev: OfficialQuotaSnapshot, next: OfficialQuotaSnapshot) -> Bool {
+        let pairs: [(QuotaBucket?, QuotaBucket?, Bool)] = [
+            (prev.gemini5h, next.gemini5h, false),
+            (prev.geminiWeekly, next.geminiWeekly, true),
+            (prev.claudeGpt5h, next.claudeGpt5h, false),
+            (prev.claudeGptWeekly, next.claudeGptWeekly, true)
+        ]
+        for (pMaybe, nMaybe, isWeekly) in pairs {
+            guard let p = pMaybe, let n = nMaybe else { continue }
+            if n.remainingPercent - p.remainingPercent > 15.0 {
+                return true
+            }
+            if isWeekly, let pr = p.resetDate, let nr = n.resetDate, abs(nr.timeIntervalSince(pr)) > 3600 {
+                return true
+            }
+        }
+        return false
     }
 
     func refreshActiveWindowOnly() {

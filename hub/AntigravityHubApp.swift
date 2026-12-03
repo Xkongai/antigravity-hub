@@ -383,7 +383,7 @@ enum HubDiagnostics {
             let hitStr = m.todayCacheHitPercent.map { String(format: "%.1f%%", $0) } ?? "N/A"
             print("[\(inst.appDisplayName)] running=\(isRunning) PID=\(proc?.pid ?? 0) RAM=\(proc?.memoryMB ?? 0)MB | Today=\(Formatters.compactTokens(m.todayTotalIO)) (out \(Formatters.compactTokens(m.todayOutput)), cache \(hitStr)) | Month=\(Formatters.compactTokens(m.monthTotalIO))")
             if isRunning {
-                let q = fetcher.fetchOfficialQuota(forHomePath: inst.homePath)
+                let q = fetcher.fetchOfficialQuota(forHomePath: inst.homePath, needMetadata: true)
                 print("   Official Status: \(q.status)")
                 print("   Account: \(q.accountEmail ?? "N/A") | Plan: \(q.planDisplayName ?? "N/A") (\(q.shortTierBadge ?? "-"))")
                 if let g5 = q.gemini5h {
