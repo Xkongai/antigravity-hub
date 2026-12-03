@@ -475,7 +475,7 @@ enum HubDiagnostics {
                 planDisplayName: "Google AI Ultra",
                 gemini5h: QuotaBucket(remainingPercent: 93.4, resetText: "3h 48m后重置"),
                 geminiWeekly: QuotaBucket(remainingPercent: 91.2, resetText: "5d 18h后重置"),
-                claudeGpt5h: QuotaBucket(remainingPercent: 100.0, resetText: "随时可用"),
+                claudeGpt5h: QuotaBucket(remainingPercent: 86.4, resetText: "3h 12m后重置"),
                 claudeGptWeekly: QuotaBucket(remainingPercent: 78.5, resetText: "3d 14h后重置"),
                 fetchedAt: Date()
             )

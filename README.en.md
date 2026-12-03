@@ -48,16 +48,20 @@
   <tr>
     <td align="center" width="50%">
       <img src="./assets/preview-control-center-dark.png" alt="Dark Control Center" width="100%" /><br/>
-      <b>Dark Mode · Control Center</b>
+      <b>Dark Mode · Control Center (Weekly ETA + 7-Day Standard Line)</b>
     </td>
     <td align="center" width="50%">
       <img src="./assets/preview-control-center-light.png" alt="Light Control Center" width="100%" /><br/>
-      <b>Light Mode · Control Center</b>
+      <b>Light Mode · Control Center (Live Follow-System Theme)</b>
     </td>
   </tr>
 </table>
 
 <div align="center">
+  <img src="./assets/preview-top-banner-light.png" alt="Floating Top Banner (Gemini & Claude 5h/Weekly)" width="78%" /><br/>
+  <sub><b>Floating Top Banner</b> — Symmetrical <code>Gemini 5h / Weekly</code> + <code>Claude 5h / Weekly</code> with activity-driven fast sync</sub><br/><br/>
+  <img src="./assets/preview-top-banner-expanded-dark.png" alt="Expanded 2x2 Official Reset Countdowns" width="78%" /><br/>
+  <sub><b>Expanded 2×2 Dropdown</b> — All 4 official quotas and exact reset countdowns at a glance</sub><br/><br/>
   <img src="./assets/preview-report-card.png" alt="Monthly AI Compute Report Card" width="520" />
 </div>
 

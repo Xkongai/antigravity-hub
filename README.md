@@ -57,21 +57,23 @@
   </tr>
 </table>
 
-### 2. 悬浮监控框（顶部横幅 & 侧边面板）+ 顶部菜单栏随切窗联动
+### 2. 悬浮监控框（顶部横幅 · 下拉 2×2 倒计时 · 侧边面板）+ 顶部菜单栏随切窗联动
 
 <table>
   <tr>
     <td align="center" width="60%">
       <img src="./assets/preview-top-banner-light.png" alt="顶部横幅悬浮条" width="100%" /><br/>
-      <b>可自由拖动顶部横幅</b>（支持「跟随 Antigravity 窗口」与「全局始终置顶」双模式）<br/><br/>
-      <img src="./assets/preview-settings-light.png" alt="外观与位置设置页" width="76%" /><br/>
-      <b>外观与位置（三态主题 · 双显示策略 · 开机自启 · 低额度预警）</b>
+      <b>可自由拖动顶部横幅</b>（对称展示 <code>Gemini 5h / 周</code> + <code>Claude 5h / 周</code>，支持「跟随窗口」与「全局置顶」）<br/><br/>
+      <img src="./assets/preview-top-banner-expanded-dark.png" alt="顶部横幅下拉2x2倒计时" width="100%" /><br/>
+      <b>点击右侧箭头展开 2×2 完整倒计时</b>（对齐官方 Usage 弹窗，一览全部 4 项重置时间）<br/><br/>
+      <img src="./assets/preview-settings-light.png" alt="外观与位置设置页" width="78%" /><br/>
+      <b>外观与位置（实时跟随系统 · 双显示策略 · 开机自启 · 滑入式低额度预警）</b>
     </td>
     <td align="center" width="40%">
       <img src="./assets/preview-side-panel-light.png" alt="侧边面板悬浮框" width="90%" /><br/>
-      <b>侧边悬浮面板</b>（完整 4 条官方进度条 + 自然日/月 Token）<br/><br/>
+      <b>侧边悬浮面板</b>（完整 4 条官方进度条与重置倒计时 + 自然日/月 Token）<br/><br/>
       <img src="./assets/preview-modules-light.png" alt="按需扩展面板" width="100%" /><br/>
-      <b>按需扩展（可视化多开 · 零额度交接 · 路由 · Skills/MCP 同步）</b>
+      <b>按需扩展（可视化多开 · 零额度交接 · 智能 OAuth 路由 · Skills/MCP 同步）</b>
     </td>
   </tr>
 </table>
