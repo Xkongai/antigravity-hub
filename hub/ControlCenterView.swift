@@ -504,9 +504,20 @@ struct ControlCenterView: View {
                         .clipShape(Capsule())
                     }
 
-                    Text("\(inst.memoryMB) MB · \(Formatters.relativeMinutes(q.fetchedAt))")
-                        .font(.system(size: 9).monospacedDigit())
-                        .foregroundColor(pal.textMuted)
+                    HStack(spacing: 4) {
+                        Text("\(inst.memoryMB) MB ·")
+                            .font(.system(size: 9).monospacedDigit())
+                            .foregroundColor(pal.textMuted)
+                        if vm.isFetchingOfficialQuotas && inst.isRunning {
+                            Text("同步中...")
+                                .font(.system(size: 9, weight: .semibold))
+                                .foregroundColor(pal.skyAccent)
+                        } else {
+                            Text(Formatters.relativeMinutes(q.fetchedAt))
+                                .font(.system(size: 9).monospacedDigit())
+                                .foregroundColor(pal.textMuted)
+                        }
+                    }
                 }
             }
 

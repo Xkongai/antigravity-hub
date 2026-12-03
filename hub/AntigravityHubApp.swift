@@ -29,11 +29,30 @@ final class HubAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     private var isAdjustingHUDFrame = false
     private var isAdjustingCCFrame = false
     private var appAppearanceObserver: NSKeyValueObservation?
+    private var activityToken: NSObjectProtocol?
+    private var wakeObserver: NSObjectProtocol?
 
     private let ccWidth: CGFloat = 456
     private let ccHeight: CGFloat = 788
 
     func applicationDidFinishLaunching(_ notification: Notification) {
+        // Prevent macOS App Nap from deferring our 60s / activity-driven quota timers while still allowing normal Mac sleep
+        activityToken = ProcessInfo.processInfo.beginActivity(
+            options: [.userInitiatedAllowingIdleSystemSleep],
+            reason: "Keep Antigravity Hub live quota monitoring timers responsive"
+        )
+        wakeObserver = NSWorkspace.shared.notificationCenter.addObserver(
+            forName: NSWorkspace.didWakeNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor in
+                DispatchQueue.main.asyncAfter(deadline: .now() + 3.0) { [weak self] in
+                    self?.vm.refreshOfficialQuotas(force: true, refreshMetadata: true)
+                }
+            }
+        }
+
         NSApp.appearance = nil
         setupMenuBar()
         setupControlCenterWindow()
@@ -156,6 +175,7 @@ final class HubAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     private func showControlCenter() {
         applyAppearanceMode()
         vm.refreshLocalState(forceRescanInstances: false, triggerQuotaFetch: false)
+        vm.refreshOfficialQuotasIfStale(maxAge: 20.0)
         positionControlCenterSafely()
         applyControlCenterPinLevel()
         NSApp.activate(ignoringOtherApps: true)
@@ -202,6 +222,9 @@ final class HubAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
             onToggleExpand: { [weak self] in
                 guard let self = self else { return }
                 self.vm.hudExpanded.toggle()
+                if self.vm.hudExpanded {
+                    self.vm.refreshOfficialQuotasIfStale(maxAge: 20.0)
+                }
                 self.updateHUDVisibilityAndPosition()
             },
             onSwitchMode: { [weak self] newMode in

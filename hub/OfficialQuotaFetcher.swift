@@ -27,7 +27,7 @@ final class OfficialQuotaFetcher: @unchecked Sendable {
     func fetchOfficialQuota(
         forHomePath homePath: String,
         needMetadata: Bool = false,
-        timeoutSeconds: TimeInterval = 20.0
+        timeoutSeconds: TimeInterval = 22.0
     ) -> OfficialQuotaSnapshot {
         guard let agyPath = resolveAgyBinaryPath() else {
             return OfficialQuotaSnapshot(status: .cliNotFound)
@@ -42,11 +42,11 @@ final class OfficialQuotaFetcher: @unchecked Sendable {
         var snap = fetchViaPrintJSON(agyPath: agyPath, homePath: homePath, timeoutSeconds: timeoutSeconds)
 
         if snap.status == .loaded {
-            // Optional one-time silent metadata enrichment (email & Pro/Ultra tier badge)
-            // ONLY when disk cache doesn't have them yet AND this sandbox already finished CLI onboarding
-            // (so it will NEVER trigger an onboarding screen).
+            // Optional synchronous metadata enrichment (used by --cli-report).
+            // Live GUI calls fetchOfficialQuota(needMetadata: false) first so UI updates immediately,
+            // then enriches email & tier asynchronously via fetchAccountMetadata(forHomePath:).
             if needMetadata && isCLIOnboarded(homePath: homePath) {
-                let meta = peekAccountBannerIfOnboarded(agyPath: agyPath, homePath: homePath, timeoutSeconds: 10.5)
+                let meta = peekAccountBannerIfOnboarded(agyPath: agyPath, homePath: homePath, timeoutSeconds: 12.5)
                 if let email = meta.email { snap.accountEmail = email }
                 if let plan = meta.plan { snap.planDisplayName = plan }
             }
@@ -68,6 +68,22 @@ final class OfficialQuotaFetcher: @unchecked Sendable {
         }
 
         return snap
+    }
+
+    /// Standalone non-blocking metadata fetcher (email & Pro/Ultra/Free plan tier) for already-onboarded sandboxes.
+    /// Called asynchronously AFTER fresh JSON quotas are already rendered to the UI so banner peeking never delays quota updates.
+    func fetchAccountMetadata(
+        forHomePath homePath: String,
+        timeoutSeconds: TimeInterval = 12.5
+    ) -> (email: String?, plan: String?) {
+        guard let agyPath = resolveAgyBinaryPath(),
+              isCLIOnboarded(homePath: homePath) else {
+            return (nil, nil)
+        }
+        if homePath != realHome {
+            unlockSandboxKeychainIfNeeded(homePath: homePath)
+        }
+        return peekAccountBannerIfOnboarded(agyPath: agyPath, homePath: homePath, timeoutSeconds: timeoutSeconds)
     }
 
     // MARK: - Primary Engine: Official `agy --print "/usage" --output-format json`
@@ -384,7 +400,7 @@ final class OfficialQuotaFetcher: @unchecked Sendable {
         proc.arguments = [
             "-q", "/dev/null",
             "/bin/sh", "-c",
-            "stty cols 160 rows 30 2>/dev/null; exec \"\(agyPath)\""
+            "stty cols 160 rows 55 2>/dev/null; exec \"\(agyPath)\""
         ]
         proc.currentDirectoryURL = URL(fileURLWithPath: homePath)
 
@@ -429,10 +445,10 @@ final class OfficialQuotaFetcher: @unchecked Sendable {
             }
 
             // Wait until the full closing parenthesis of "(Google AI Pro)" / "(Google AI Ultra)" arrives
-            // so we never truncate mid-stream at "(Google".
-            let cleanedSoFar = stripANSI(String(data: rawBuf, encoding: .utf8) ?? "")
+            // (can take ~5-8s when agy falls back from AICode to CCPA) — String(decoding:as:) never drops partial UTF-8 chunks!
+            let cleanedSoFar = stripANSI(String(decoding: rawBuf, as: UTF8.self))
             let hasFullPlan = firstMatch(in: cleanedSoFar, pattern: planPattern) != nil
-            let shortcutsSettled = shortcutsSeenAt.map { now.timeIntervalSince($0) >= 4.8 } ?? false
+            let shortcutsSettled = shortcutsSeenAt.map { now.timeIntervalSince($0) >= 10.5 } ?? false
             if hasFullPlan || shortcutsSettled {
                 usleep(220_000)
                 while true {
@@ -447,7 +463,7 @@ final class OfficialQuotaFetcher: @unchecked Sendable {
         try? stdinPipe.fileHandleForWriting.close()
         try? stdoutPipe.fileHandleForReading.close()
 
-        let cleaned = stripANSI(String(data: rawBuf, encoding: .utf8) ?? "")
+        let cleaned = stripANSI(String(decoding: rawBuf, as: UTF8.self))
         let email = firstMatch(in: cleaned, pattern: #"Account:\s*([A-Za-z0-9._%+\-]+@[A-Za-z0-9.\-]+\.[A-Za-z]{2,})"#)
             ?? firstMatch(in: cleaned, pattern: #"([A-Za-z0-9._%+\-]+@[A-Za-z0-9.\-]+\.[A-Za-z]{2,})"#)
         let plan = firstMatch(in: cleaned, pattern: #"\(\s*(Google AI [A-Za-z0-9 +]+|Google Workspace[^)]*|Free[^)]*)\s*\)"#)

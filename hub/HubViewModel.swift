@@ -29,10 +29,15 @@ final class HubViewModel: ObservableObject {
     private var isRefreshingLocal = false
     private var quotaCacheByHome: [String: OfficialQuotaSnapshot] = [:]
     private var quotaInFlightHomes: Set<String> = []
+    private var metadataInFlightHomes: Set<String> = []
     private var onboardingRequestedAt: [String: Date] = [:]
     private var lastAutoProbeAt: [String: Date] = [:]
+    private var lastAuthMetadataProbeAt: [String: Date] = [:]
     private var lastMetadataFetchedAt: [String: Date] = [:]
     private var lastAuthStateMtimeByHome: [String: Date] = [:]
+    private var lastObservedActivityByHome: [String: (turns: Int, totalIO: Int)] = [:]
+    private var firstUnrefreshedActivityAt: [String: Date] = [:]
+    private var activityRefreshTasks: [String: DispatchWorkItem] = [:]
     private var transientRetryCountByHome: [String: Int] = [:]
     private var transientRetryTasks: [String: DispatchWorkItem] = [:]
 
@@ -73,13 +78,15 @@ final class HubViewModel: ObservableObject {
             }
         }
 
-        // Official agy /usage quota refresh every 180 seconds (3 minutes) for running instances
+        // Official agy /usage quota baseline refresh every 60 seconds (idle safety net;
+        // active chats trigger much faster ~5s post-turn activity-driven refreshes automatically)
         officialQuotaTimer?.invalidate()
-        officialQuotaTimer = Timer.scheduledTimer(withTimeInterval: 180.0, repeats: true) { [weak self] _ in
+        officialQuotaTimer = Timer.scheduledTimer(withTimeInterval: 60.0, repeats: true) { [weak self] _ in
             Task { @MainActor in
                 self?.refreshOfficialQuotas(force: true, refreshMetadata: false)
             }
         }
+        officialQuotaTimer?.tolerance = 5.0
     }
 
     func refreshLocalState(forceRescanInstances: Bool = true, triggerQuotaFetch: Bool = false) {
@@ -100,12 +107,14 @@ final class HubViewModel: ObservableObject {
         let cachedQuotas = self.quotaCacheByHome
         let onboardingRequested = self.onboardingRequestedAt
         let lastProbes = self.lastAutoProbeAt
+        let lastAuthProbes = self.lastAuthMetadataProbeAt
         let prevAuthMtimes = self.lastAuthStateMtimeByHome
+        let prevActivities = self.lastObservedActivityByHome
         let now = Date()
 
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
-            let (updated, activeWin, rStatus, newlyStartedHomes, accountSwitchedHomes, latestAuthMtimes) = autoreleasepool {
-                () -> ([AntigravityInstanceState], ActiveAntigravityWindowInfo?, SmartRouterStatus, [String], [String], [String: Date]) in
+            let (updated, activeWin, rStatus, newlyStartedHomes, accountSwitchedHomes, activityChangedHomes, latestAuthMtimes, latestActivities) = autoreleasepool {
+                () -> ([AntigravityInstanceState], ActiveAntigravityWindowInfo?, SmartRouterStatus, [String], [String], [String], [String: Date], [String: (turns: Int, totalIO: Int)]) in
                 let runningProcs = tracker.scanRunningProcesses()
                 let rStatus: SmartRouterStatus = {
                     let routerAppExists = FileManager.default.fileExists(atPath: "/Applications/Antigravity Router.app")
@@ -121,7 +130,9 @@ final class HubViewModel: ObservableObject {
                 var pidSet = Set<pid_t>()
                 var newlyStarted: [String] = []
                 var accountSwitched: [String] = []
+                var activityChanged: [String] = []
                 var latestAuthMtimes: [String: Date] = [:]
+                var latestActivities: [String: (turns: Int, totalIO: Int)] = [:]
 
                 for i in updated.indices {
                     let wasRunning = updated[i].isRunning
@@ -133,6 +144,8 @@ final class HubViewModel: ObservableObject {
                         matchedProc = runningProcs.first(where: { $0.sandboxHome == home })
                     }
 
+                    updated[i].metrics = monitor.collectMetrics(forHomePath: home)
+
                     if let proc = matchedProc {
                         updated[i].isRunning = true
                         updated[i].pid = proc.pid
@@ -142,12 +155,19 @@ final class HubViewModel: ObservableObject {
                         let authMtime = Self.latestAuthStateMtime(forHome: home)
                         latestAuthMtimes[home] = authMtime
 
+                        let curAct = (turns: updated[i].metrics.allTimeTurns, totalIO: updated[i].metrics.allTimeTotalIO)
+                        latestActivities[home] = curAct
+                        if let prevAct = prevActivities[home],
+                           (curAct.totalIO > prevAct.totalIO || curAct.turns > prevAct.turns) {
+                            activityChanged.append(home)
+                        }
+
                         if !wasRunning || cachedQuotas[home] == nil {
                             newlyStarted.append(home)
                         } else if let prevAuth = prevAuthMtimes[home],
                                   authMtime > prevAuth,
-                                  now.timeIntervalSince(lastProbes[home] ?? .distantPast) >= 8.0 {
-                            // User signed out / switched Google account inside the same Antigravity window
+                                  now.timeIntervalSince(lastAuthProbes[home] ?? .distantPast) >= 30.0 {
+                            // Debounced auth/keychain watcher for in-window Google account switches
                             accountSwitched.append(home)
                         } else if let prevQ = cachedQuotas[home], prevQ.status == .needsCLIOnboarding {
                             let lastProbe = lastProbes[home] ?? prevQ.fetchedAt ?? .distantPast
@@ -170,7 +190,6 @@ final class HubViewModel: ObservableObject {
                         updated[i].memoryMB = 0
                     }
 
-                    updated[i].metrics = monitor.collectMetrics(forHomePath: home)
                     if let q = cachedQuotas[home] {
                         updated[i].officialQuota = q
                     }
@@ -180,7 +199,7 @@ final class HubViewModel: ObservableObject {
                 for i in updated.indices {
                     updated[i].isFrontmostAntigravity = (activeWin != nil && updated[i].pid == activeWin?.pid)
                 }
-                return (updated, activeWin, rStatus, newlyStarted, accountSwitched, latestAuthMtimes)
+                return (updated, activeWin, rStatus, newlyStarted, accountSwitched, activityChanged, latestAuthMtimes, latestActivities)
             }
 
             DispatchQueue.main.async {
@@ -192,6 +211,9 @@ final class HubViewModel: ObservableObject {
                 for (h, mt) in latestAuthMtimes {
                     self.lastAuthStateMtimeByHome[h] = mt
                 }
+                for (h, act) in latestActivities {
+                    self.lastObservedActivityByHome[h] = act
+                }
                 self.onHUDLayoutNeedUpdate?()
                 self.onMenuBarNeedUpdate?()
 
@@ -200,8 +222,10 @@ final class HubViewModel: ObservableObject {
                 } else {
                     let probeNow = Date()
                     let switchedSet = Set(accountSwitchedHomes)
+                    let newlySet = Set(newlyStartedHomes)
                     for h in accountSwitchedHomes {
                         self.lastAutoProbeAt[h] = probeNow
+                        self.lastAuthMetadataProbeAt[h] = probeNow
                         self.transientRetryCountByHome[h] = 0
                         self.fetchOfficialQuotaForHome(h, force: true, forceMetadataRefresh: true)
                     }
@@ -209,6 +233,9 @@ final class HubViewModel: ObservableObject {
                         self.lastAutoProbeAt[h] = probeNow
                         self.transientRetryCountByHome[h] = 0
                         self.fetchOfficialQuotaForHome(h, force: true, forceMetadataRefresh: true)
+                    }
+                    for h in activityChangedHomes where !switchedSet.contains(h) && !newlySet.contains(h) {
+                        self.scheduleActivityDrivenQuotaRefresh(forHome: h)
                     }
                 }
             }
@@ -269,14 +296,61 @@ final class HubViewModel: ObservableObject {
         }
     }
 
+    /// Triggered when opening Control Center or expanding Top Banner dropdown:
+    /// immediately fetches fresh official quotas if current snapshot is older than `maxAge` seconds.
+    func refreshOfficialQuotasIfStale(maxAge: TimeInterval = 20.0) {
+        let now = Date()
+        for inst in runningInstances {
+            let home = inst.homePath
+            guard !quotaInFlightHomes.contains(home) else { continue }
+            let lastAt = quotaCacheByHome[home]?.fetchedAt ?? .distantPast
+            if now.timeIntervalSince(lastAt) >= maxAge {
+                fetchOfficialQuotaForHome(home, force: true, forceMetadataRefresh: false)
+            }
+        }
+    }
+
+    /// Activity-driven smart quota refresh:
+    /// - Coalesces rapid multi-tool turns with a 4.5s post-turn debounce (respecting 22s min cooldown)
+    /// - During continuous multi-minute Agent loops, guarantees a live refresh at least every ~28s.
+    private func scheduleActivityDrivenQuotaRefresh(forHome homePath: String) {
+        let now = Date()
+        if firstUnrefreshedActivityAt[homePath] == nil {
+            firstUnrefreshedActivityAt[homePath] = now
+        }
+        let sinceLastFetch = now.timeIntervalSince(quotaCacheByHome[homePath]?.fetchedAt ?? .distantPast)
+        let sinceFirstActivity = now.timeIntervalSince(firstUnrefreshedActivityAt[homePath] ?? now)
+
+        if sinceFirstActivity >= 28.0 && sinceLastFetch >= 20.0 {
+            activityRefreshTasks.removeValue(forKey: homePath)?.cancel()
+            fetchOfficialQuotaForHome(homePath, force: true, forceMetadataRefresh: false)
+            return
+        }
+
+        activityRefreshTasks.removeValue(forKey: homePath)?.cancel()
+        let delay = max(4.5, 22.0 - sinceLastFetch)
+        let work = DispatchWorkItem { [weak self] in
+            guard let self = self else { return }
+            self.activityRefreshTasks.removeValue(forKey: homePath)
+            if self.instances.contains(where: { $0.homePath == homePath && $0.isRunning }) {
+                self.fetchOfficialQuotaForHome(homePath, force: true, forceMetadataRefresh: false)
+            }
+        }
+        activityRefreshTasks[homePath] = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: work)
+    }
+
     private func fetchOfficialQuotaForHome(_ homePath: String, force: Bool, forceMetadataRefresh: Bool = false) {
         if quotaInFlightHomes.contains(homePath) { return }
         if !force, let existing = quotaCacheByHome[homePath],
            existing.status == .loaded,
            let ts = existing.fetchedAt,
-           Date().timeIntervalSince(ts) < 120 {
+           Date().timeIntervalSince(ts) < 25 {
             return
         }
+
+        activityRefreshTasks.removeValue(forKey: homePath)?.cancel()
+        firstUnrefreshedActivityAt.removeValue(forKey: homePath)
 
         quotaInFlightHomes.insert(homePath)
         isFetchingOfficialQuotas = true
@@ -287,10 +361,12 @@ final class HubViewModel: ObservableObject {
         let metaExpired = (lastMetaAt == nil) || (Date().timeIntervalSince(lastMetaAt!) >= 600)
         let missingBadge = (prevCachedBefore?.planDisplayName ?? diskCachedBefore?.planDisplayName) == nil
             || (prevCachedBefore?.accountEmail ?? diskCachedBefore?.accountEmail) == nil
-        let needMetadata = forceMetadataRefresh || metaExpired || missingBadge
+        let initialNeedMetadata = forceMetadataRefresh || metaExpired || missingBadge
 
         DispatchQueue.global(qos: .utility).async { [weak self] in
-            let snap = fetcher.fetchOfficialQuota(forHomePath: homePath, needMetadata: needMetadata)
+            // ALWAYS fetch JSON quotas first (needMetadata: false) so fresh 5h/weekly numbers update UI immediately (~5-7s)
+            // without ever waiting on the secondary account-banner metadata check!
+            let snap = fetcher.fetchOfficialQuota(forHomePath: homePath, needMetadata: false, timeoutSeconds: 22.0)
             DispatchQueue.main.async {
                 guard let self = self else { return }
                 self.quotaInFlightHomes.remove(homePath)
@@ -298,7 +374,7 @@ final class HubViewModel: ObservableObject {
 
                 let prev = self.quotaCacheByHome[homePath]
                 var mergedSnap = snap
-                var shouldFollowUpMetadata = false
+                var shouldEnrichMetadataAsync = false
 
                 switch mergedSnap.status {
                 case .loaded:
@@ -309,34 +385,20 @@ final class HubViewModel: ObservableObject {
                     let prevEmail = prev?.accountEmail ?? diskCached?.accountEmail
                     let prevPlan = prev?.planDisplayName ?? diskCached?.planDisplayName
 
-                    if needMetadata && (mergedSnap.accountEmail != nil || mergedSnap.planDisplayName != nil) {
-                        self.lastMetadataFetchedAt[homePath] = Date()
-                    }
+                    if mergedSnap.planDisplayName == nil { mergedSnap.planDisplayName = prevPlan }
+                    if mergedSnap.accountEmail == nil { mergedSnap.accountEmail = prevEmail }
 
-                    let switchedAccount = (mergedSnap.accountEmail != nil && prevEmail != nil && mergedSnap.accountEmail != prevEmail)
-                    if !switchedAccount {
-                        if mergedSnap.planDisplayName == nil { mergedSnap.planDisplayName = prevPlan }
-                        if mergedSnap.accountEmail == nil { mergedSnap.accountEmail = prevEmail }
-                    }
-
-                    // Even during fast JSON-only background ticks, detect sudden quota jumps or weekly reset-date shifts
-                    // and immediately follow up with metadata sync so UI updates without waiting.
-                    if !needMetadata, let prevLoaded = prev, prevLoaded.status == .loaded {
-                        if Self.quotasSuggestAccountSwitch(prev: prevLoaded, next: mergedSnap) {
-                            shouldFollowUpMetadata = true
-                        }
-                    }
+                    let quotaJumped: Bool = {
+                        guard let prevLoaded = prev, prevLoaded.status == .loaded else { return false }
+                        return Self.quotasSuggestAccountSwitch(prev: prevLoaded, next: mergedSnap)
+                    }()
+                    shouldEnrichMetadataAsync = initialNeedMetadata || quotaJumped
 
                     self.settings.saveCachedBadge(
                         forHome: homePath,
                         planDisplayName: mergedSnap.planDisplayName,
                         accountEmail: mergedSnap.accountEmail
                     )
-
-                    if switchedAccount {
-                        let tierLabel = mergedSnap.planDisplayName ?? mergedSnap.shortTierBadge ?? "新账号"
-                        self.showToast("检测到账号切换：已更新为 \(tierLabel)")
-                    }
 
                 case .unavailable:
                     // Auto-retry transient cold-start CLI connection smoothly (4s -> 10s -> 20s)
@@ -388,8 +450,55 @@ final class HubViewModel: ObservableObject {
                 self.onHUDLayoutNeedUpdate?()
                 self.onMenuBarNeedUpdate?()
 
-                if shouldFollowUpMetadata {
-                    self.fetchOfficialQuotaForHome(homePath, force: true, forceMetadataRefresh: true)
+                // Non-blocking background metadata refresh (email & Pro/Ultra badge) AFTER fresh quotas are already displayed
+                if shouldEnrichMetadataAsync {
+                    self.fetchAccountMetadataForHome(homePath)
+                }
+            }
+        }
+    }
+
+    private func fetchAccountMetadataForHome(_ homePath: String) {
+        guard !metadataInFlightHomes.contains(homePath) else { return }
+        metadataInFlightHomes.insert(homePath)
+        let fetcher = self.quotaFetcher
+
+        DispatchQueue.global(qos: .utility).async { [weak self] in
+            let meta = fetcher.fetchAccountMetadata(forHomePath: homePath, timeoutSeconds: 12.5)
+            DispatchQueue.main.async {
+                guard let self = self else { return }
+                self.metadataInFlightHomes.remove(homePath)
+                guard meta.email != nil || meta.plan != nil else { return }
+
+                self.lastMetadataFetchedAt[homePath] = Date()
+                let diskCached = self.settings.cachedBadge(forHome: homePath)
+                let prevEmail = self.quotaCacheByHome[homePath]?.accountEmail ?? diskCached?.accountEmail
+                let switchedAccount = (meta.email != nil && prevEmail != nil && meta.email != prevEmail)
+
+                var updatedSnap = self.quotaCacheByHome[homePath] ?? OfficialQuotaSnapshot()
+                if let e = meta.email { updatedSnap.accountEmail = e }
+                if let p = meta.plan {
+                    updatedSnap.planDisplayName = p
+                } else if switchedAccount {
+                    updatedSnap.planDisplayName = nil
+                }
+
+                self.quotaCacheByHome[homePath] = updatedSnap
+                self.settings.saveCachedBadge(
+                    forHome: homePath,
+                    planDisplayName: updatedSnap.planDisplayName,
+                    accountEmail: updatedSnap.accountEmail
+                )
+                for i in self.instances.indices where self.instances[i].homePath == homePath {
+                    self.instances[i].officialQuota.accountEmail = updatedSnap.accountEmail
+                    self.instances[i].officialQuota.planDisplayName = updatedSnap.planDisplayName
+                }
+                self.onHUDLayoutNeedUpdate?()
+                self.onMenuBarNeedUpdate?()
+
+                if switchedAccount {
+                    let tierLabel = updatedSnap.planDisplayName ?? updatedSnap.shortTierBadge ?? "新账号"
+                    self.showToast("检测到账号切换：已更新为 \(tierLabel)")
                 }
             }
         }

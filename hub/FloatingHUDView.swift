@@ -94,14 +94,19 @@ struct FloatingHUDView: View {
                         }
                     }
 
-                    if let cw = q.claudeGptWeekly {
+                    if q.claudeGpt5h != nil || q.claudeGptWeekly != nil {
                         dividerLine
-                        HStack(spacing: 4) {
+                        HStack(spacing: 5) {
                             Text("Claude")
                                 .font(.system(size: 10, weight: .medium))
                                 .foregroundColor(pal.textMuted)
                                 .fixedSize()
-                            quotaTag(label: "周", pct: cw.remainingPercent)
+                            if let c5 = q.claudeGpt5h {
+                                quotaTag(label: "5h", pct: c5.remainingPercent)
+                            }
+                            if let cw = q.claudeGptWeekly {
+                                quotaTag(label: "周", pct: cw.remainingPercent)
+                            }
                         }
                     }
                 } else if q.status == .loading {
