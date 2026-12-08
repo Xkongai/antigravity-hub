@@ -651,23 +651,28 @@ struct ControlCenterView: View {
         let isWeekly = windowSeconds >= 86400
 
         return VStack(alignment: .leading, spacing: 3.5) {
-            HStack(spacing: 6) {
+            HStack(spacing: 5) {
                 Text("\(title) 剩余 \(Formatters.quotaPercentPrecise(bucket.remainingPercent))")
                     .font(.system(size: 11.5, weight: .semibold).monospacedDigit())
                     .foregroundColor(pal.textPrimary)
-                Spacer()
+                    .lineLimit(1)
+                    .fixedSize(horizontal: true, vertical: false)
+                Spacer(minLength: 4)
                 if isWeekly, let baseline = pacing.baselinePercent {
                     Text("标准线 \(Int(baseline.rounded()))%")
-                        .font(.system(size: 9.5, weight: .semibold).monospacedDigit())
+                        .font(.system(size: 9, weight: .semibold).monospacedDigit())
                         .foregroundColor(pal.isDark ? Color.white.opacity(0.75) : pal.textSecondary)
-                        .padding(.horizontal, 5)
+                        .padding(.horizontal, 4.5)
                         .padding(.vertical, 1)
                         .background(pal.controlSurface)
                         .clipShape(RoundedRectangle(cornerRadius: 4))
+                        .fixedSize()
                 }
-                Text(bucket.resetText)
-                    .font(.system(size: 10).monospacedDigit())
+                Text(pacing.resetScheduleText ?? bucket.resetText)
+                    .font(.system(size: isWeekly ? 9.3 : 10).monospacedDigit())
                     .foregroundColor(pal.textMuted)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.84)
             }
 
             GeometryReader { geo in
@@ -717,7 +722,8 @@ struct ControlCenterView: View {
                     .font(.system(size: 9.5, weight: .medium))
                     .foregroundColor(pal.pacingColor(for: pacing.colorHex))
                     .lineLimit(1)
-                    .minimumScaleFactor(0.85)
+                    .minimumScaleFactor(0.84)
+                    .help(pacing.runwayTooltip ?? "")
                 if let detail = pacing.detail {
                     Spacer(minLength: 4)
                     Text(detail)

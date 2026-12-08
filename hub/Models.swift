@@ -265,6 +265,8 @@ struct QuotaPacingInfo: Sendable, Equatable {
     var dailyBudgetText: String? = nil    // e.g. "剩余日均可用 15.3%/天（均摊标准 14.3%/天）"
     var standardDeltaText: String? = nil  // e.g. "较标准 +6%" / "较标准 -72%"
     var standardDeltaHex: String? = nil   // Semantic color for standard-line delta
+    var resetScheduleText: String? = nil  // e.g. "周日 09:08重置 (4d 20h)" (Weekly header with exact weekday)
+    var runwayTooltip: String? = nil      // Optional hover tooltip showing raw theoretical runway
 }
 
 struct CachedAccountBadge: Codable, Sendable, Equatable {
@@ -533,16 +535,6 @@ enum Formatters {
                 standardDeltaHex: isWeekly ? "#22C55E" : nil
             )
         }
-        if rem <= 0.1 {
-            return QuotaPacingInfo(
-                summary: isWeekly ? "本周已耗尽 · 等待 \(bucket.resetText)" : "额度已耗尽 · 等待重置",
-                colorHex: "#F43F5E",
-                dailyBudgetText: isWeekly ? "剩余日均可用 0%/天 · 等待本周刷新" : nil,
-                standardDeltaText: isWeekly ? "已耗尽" : nil,
-                standardDeltaHex: isWeekly ? "#F43F5E" : nil
-            )
-        }
-
         let remSec: Double? = {
             if let rd = bucket.resetDate {
                 let delta = rd.timeIntervalSince(Date())
@@ -550,6 +542,56 @@ enum Formatters {
             }
             return parseResetSeconds(from: bucket.resetText)
         }()
+
+        let effectiveResetDate: Date? = {
+            if let rd = bucket.resetDate, rd.timeIntervalSince(Date()) > 0 { return rd }
+            if let rs = remSec, rs > 0 { return Date().addingTimeInterval(rs) }
+            return nil
+        }()
+
+        let compactCountdown: String? = {
+            let trimmed = bucket.resetText
+                .replacingOccurrences(of: "后重置", with: "")
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+            if !trimmed.isEmpty && !trimmed.contains("随时") && !trimmed.contains("同步") && !trimmed.contains("即将") {
+                return trimmed
+            }
+            if let rs = remSec, rs > 0 {
+                return formatRunoutDuration(rs)
+            }
+            return nil
+        }()
+
+        let weeklyResetHeader: String? = {
+            guard isWeekly, let rd = effectiveResetDate else { return nil }
+            let clock = formatWeekdayClock(rd)
+            if let cd = compactCountdown {
+                return "\(clock)重置 (\(cd))"
+            }
+            return "\(clock)重置"
+        }()
+
+        let resetDayShort: String = {
+            guard let rd = effectiveResetDate else { return "重置" }
+            return formatWeekdayShort(rd)
+        }()
+
+        if rem <= 0.1 {
+            let waitText: String = {
+                if let rd = effectiveResetDate {
+                    return "本周已耗尽 · 等\(formatWeekdayClock(rd))重置"
+                }
+                return "本周已耗尽 · 等待 \(bucket.resetText)"
+            }()
+            return QuotaPacingInfo(
+                summary: isWeekly ? waitText : "额度已耗尽 · 等待重置",
+                colorHex: "#F43F5E",
+                dailyBudgetText: isWeekly ? "剩余日均可用 0%/天 · 等待本周刷新" : nil,
+                standardDeltaText: isWeekly ? "已耗尽" : nil,
+                standardDeltaHex: isWeekly ? "#F43F5E" : nil,
+                resetScheduleText: weeklyResetHeader
+            )
+        }
 
         guard let remSec = remSec, windowSeconds > 0, remSec <= windowSeconds * 1.05 else {
             if rem <= 5 { return QuotaPacingInfo(summary: "额度将耗尽 · 等待重置", colorHex: "#F43F5E") }
@@ -577,7 +619,8 @@ enum Formatters {
             }
         }
 
-        // Weekly window: Claude / CodexBar style burn-rate, ETA, 7-day standard line & safe remaining daily budget
+        // Weekly window: Claude-style weekday reset schedule, depletion forecast (only say "用完" when exhausting BEFORE reset!),
+        // 7-day standard line & safe remaining daily budget
         let used = 100.0 - rem
         let elapsedSec = max(0, windowSeconds - remSec)
         let remDays = remSec / 86400.0
@@ -620,28 +663,31 @@ enum Formatters {
                     baselinePercent: remTimePct,
                     dailyBudgetText: dailyBudgetText,
                     standardDeltaText: standardDeltaText,
-                    standardDeltaHex: standardDeltaHex
+                    standardDeltaHex: standardDeltaHex,
+                    resetScheduleText: weeklyResetHeader
                 )
             }
             return QuotaPacingInfo(
-                summary: "新周期刚启动 · 累计使用 30m 后测算预计用完时间",
+                summary: "新周期刚启动 · 使用满 30m 后测算进度",
                 colorHex: "#38BDF8",
                 baselinePercent: remTimePct,
                 dailyBudgetText: dailyBudgetText,
                 standardDeltaText: standardDeltaText,
-                standardDeltaHex: standardDeltaHex
+                standardDeltaHex: standardDeltaHex,
+                resetScheduleText: weeklyResetHeader
             )
         }
 
         if used < 0.5 {
             return QuotaPacingInfo(
-                summary: "按当前进度 >30天 用完 · 轻松撑到重置",
+                summary: "消耗极低 · 轻松撑至\(resetDayShort)重置（预计剩 99%）",
                 colorHex: "#22C55E",
                 detail: "实耗 <0.5%/天",
                 baselinePercent: remTimePct,
                 dailyBudgetText: dailyBudgetText,
                 standardDeltaText: standardDeltaText,
-                standardDeltaHex: standardDeltaHex
+                standardDeltaHex: standardDeltaHex,
+                resetScheduleText: weeklyResetHeader
             )
         }
 
@@ -653,47 +699,55 @@ enum Formatters {
 
         let runoutSec = rem / burnRatePerSec
         let etaStr = formatRunoutDuration(runoutSec)
+        let remStr = formatRunoutDuration(remSec)
+        let projectedRemAtReset = max(0, min(99, rem - burnRatePerSec * remSec))
+        let remAtResetInt = Int(projectedRemAtReset.rounded())
 
         if runoutSec < remSec {
-            // Burning faster than weekly reset -> will exhaust BEFORE reset!
+            // Burning faster than weekly reset -> will ACTUALLY exhaust BEFORE reset!
             let etaDate = Date().addingTimeInterval(runoutSec)
-            let etaClock = formatEstimatedExhaustionClock(etaDate)
+            let etaClock = formatWeekdayClock(etaDate)
             let isUrgent = (runoutSec <= 18 * 3600) || (rem <= 20)
+            let resetClockTip = effectiveResetDate.map { formatWeekdayClock($0) } ?? bucket.resetText
             return QuotaPacingInfo(
-                summary: "按当前进度预计 \(etaStr) 后用完（约\(etaClock) · 早于重置）",
+                summary: "预计\(etaClock)用完（\(etaStr)后 · 早于重置前）",
                 colorHex: isUrgent ? "#F43F5E" : "#F59E0B",
                 detail: rateChip,
                 baselinePercent: remTimePct,
                 dailyBudgetText: dailyBudgetText,
                 standardDeltaText: standardDeltaText,
-                standardDeltaHex: standardDeltaHex
+                standardDeltaHex: standardDeltaHex,
+                resetScheduleText: weeklyResetHeader,
+                runwayTooltip: "按当前\(rateChip)，剩余 \(Formatters.quotaPercentPrecise(rem)) 仅够约 \(etaStr)，早于 \(resetClockTip) 重置"
             )
         } else if runoutSec < remSec * 1.35 {
-            // Tight / on-pace -> lasts until reset with slim margin
+            // Tight / on-pace -> lasts through reset with slim margin (never say "runs out in 5d" when resetting in 4d!)
+            let summaryText = remAtResetInt >= 1
+                ? "可撑至\(resetDayShort)重置 · 不会用完（预计剩 \(remAtResetInt)%）"
+                : "节奏紧凑 · 预计刚好撑至\(resetDayShort)重置"
             return QuotaPacingInfo(
-                summary: "按当前进度预计 \(etaStr) 后用完 · 刚好撑到重置",
+                summary: summaryText,
                 colorHex: "#38BDF8",
                 detail: rateChip,
                 baselinePercent: remTimePct,
                 dailyBudgetText: dailyBudgetText,
                 standardDeltaText: standardDeltaText,
-                standardDeltaHex: standardDeltaHex
+                standardDeltaHex: standardDeltaHex,
+                resetScheduleText: weeklyResetHeader,
+                runwayTooltip: "若不重置，按当前\(rateChip)理论够用 \(etaStr)（长于距重置的 \(remStr)）"
             )
         } else {
-            // Comfortable surplus -> lasts well past weekly reset
-            let projectedRemAtReset = max(0, min(99, rem - burnRatePerSec * remSec))
-            let remAtResetInt = Int(projectedRemAtReset.rounded())
-            let lead = runoutSec > 30 * 86400
-                ? "按当前进度 >30天 用完"
-                : "按当前进度约 \(etaStr) 用完"
+            // Comfortable surplus -> easily lasts past weekly reset
             return QuotaPacingInfo(
-                summary: "\(lead) · 撑到重置（预计剩 \(remAtResetInt)%）",
+                summary: "可轻松撑至\(resetDayShort)重置 · 不会用完（预计剩 \(remAtResetInt)%）",
                 colorHex: "#22C55E",
                 detail: rateChip,
                 baselinePercent: remTimePct,
                 dailyBudgetText: dailyBudgetText,
                 standardDeltaText: standardDeltaText,
-                standardDeltaHex: standardDeltaHex
+                standardDeltaHex: standardDeltaHex,
+                resetScheduleText: weeklyResetHeader,
+                runwayTooltip: "若不重置，按当前\(rateChip)理论够用 \(etaStr)（远超距重置的 \(remStr)）"
             )
         }
     }
@@ -716,20 +770,24 @@ enum Formatters {
         }
     }
 
-    static func formatEstimatedExhaustionClock(_ date: Date) -> String {
+    static func formatWeekdayShort(_ date: Date) -> String {
         let cal = Calendar.current
-        let hhmm = DateFormatter()
-        hhmm.dateFormat = "HH:mm"
-        let timePart = hhmm.string(from: date)
-        if cal.isDateInToday(date) {
-            return "今天 \(timePart)"
-        } else if cal.isDateInTomorrow(date) {
-            return "明天 \(timePart)"
-        }
+        if cal.isDateInToday(date) { return "今天" }
+        if cal.isDateInTomorrow(date) { return "明天" }
         let weekdays = ["周日", "周一", "周二", "周三", "周四", "周五", "周六"]
         let wd = cal.component(.weekday, from: date)
+        let todayWd = cal.component(.weekday, from: Date())
         let wdName = (wd >= 1 && wd <= 7) ? weekdays[wd - 1] : ""
-        return "\(wdName) \(timePart)"
+        if wd == todayWd && date.timeIntervalSinceNow > 5 * 86400 {
+            return "下\(wdName)"
+        }
+        return wdName
+    }
+
+    static func formatWeekdayClock(_ date: Date) -> String {
+        let hhmm = DateFormatter()
+        hhmm.dateFormat = "HH:mm"
+        return "\(formatWeekdayShort(date)) \(hhmm.string(from: date))"
     }
 
     static func translateResetText(_ raw: String) -> String {
